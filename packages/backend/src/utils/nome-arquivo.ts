@@ -57,3 +57,19 @@ export function contentDispositionAnexo(filename: string): string {
     .replace(/[^\x20-\x7e]/g, "_");
   return `attachment; filename="${ascii.replace(/"/g, "")}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
+
+/** Folha de ponto: "nome_sobrenome_novembro_2026" (1º e último nome), fácil de separar em lote. */
+export function nomeArquivoFolha(
+  nomePessoa: string | null | undefined,
+  mes: number,
+  ano: number,
+  opts?: { rascunho?: boolean }
+): string {
+  const partes = semCaracteresInvalidos(nomePessoa ?? "")
+    .toLowerCase()
+    .split(" ")
+    .filter(Boolean);
+  const nome = partes.length > 1 ? [partes[0], partes[partes.length - 1]] : partes;
+  const base = [...(nome.length ? nome : ["folha_de_ponto"]), nomeMes(mes), ano].join("_");
+  return `${base}${opts?.rascunho ? "_rascunho" : ""}.pdf`;
+}

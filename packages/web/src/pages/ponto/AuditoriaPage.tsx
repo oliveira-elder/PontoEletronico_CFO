@@ -1,3 +1,5 @@
+import { BadgeLactante } from "../../components/BadgeLactante";
+import { useNavigate } from "react-router-dom";
 import { CID_ORIENTACAO, normalizarCid } from "../../utils/cid";
 import { ModalArquivosFiscais } from "../../components/arquivos-fiscais/ModalArquivosFiscais";
 import React, { useState, useEffect, useCallback, useRef } from "react";
@@ -6,7 +8,7 @@ import { BadgeLocalDia } from "../../components/ponto/BadgeLocalDia";
 import { FeriasControlePage } from "./FeriasControlePage";
 import { FolhasAssinadasLista } from "../../components/assinatura/FolhasAssinadasLista";
 import { VerificadorDocumento } from "../VerificarDocumentoPage";
-import { nomeArquivoRelatorioMes } from "../../utils/nomeArquivo";
+import { nomeArquivoFolha, nomeArquivoRelatorioMes } from "../../utils/nomeArquivo";
 import { categoriaSemIntervaloAlmoco } from "../../utils/categoriaPonto";
 import { useAuth } from "../../auth/AuthContext";
 import { api } from "../../hooks/useApi";
@@ -34,6 +36,7 @@ import {
 } from "../../components/icons";
 import { calcHorasTrabalhadasMinutos, analisarAlmocoCurto } from "../../utils/calcHorasTrabalhadas";
 import {
+  descontarAlmocoCanonicoComoPausa,
   ehDiaAbonado,
   rotuloFeriado,
   type ExigenciaCicloPresencial
@@ -43,6 +46,7 @@ import {
   cicloCompletoEmCasa,
   textoCicloIncompleto
 } from "../../utils/cicloCompleto";
+import { LinhaDoTempoFerias, PeriodosFeriasRh } from "../../components/ferias/PeriodosFeriasRh";
 import { FormFeriasRh, type CicloFeriasRh } from "../../components/ferias/FormFeriasRh";
 import { NovaModal as NovaSolicitacaoModal } from "./SolicitacoesPage";
 import { CotaAbonoCard } from "../../components/abono/CotaAbonoCard";
@@ -66,7 +70,10 @@ import {
   LinkDocumentoAnexado,
   LogTimelineGestor,
   SolicitacaoResumo,
-  textoResumo
+  textoResumo,
+  correcaoLancadaPeloRh,
+  euLanceiCorrecaoRh,
+  TagOrigemFerias
 } from "./solicitacaoUi";
 import { InputHorario } from "../../components/ponto/InputHorario";
 import { IconePeriodoPonto, LegendaPeriodosPonto } from "../../components/ponto/IconePeriodoPonto";
@@ -105,6 +112,8 @@ interface Funcionario {
   totalSolicitacoes: number;
   totalAfastamentos: number;
   solicitacoesPendentes: number;
+  /** Dias do período (até ontem) que pedem ação: sem registro, sem saída etc. */
+  inconsistencias?: Array<{ dia: string; motivos: string[] }>;
   periodoFormatado: {
     horasTrabalhadas: string;
     horasExtras: string;
@@ -163,6 +172,88 @@ function areaProfissional(f: {
 }
 
 /** Status do ponto (hoje, Brasília) — usa API ou deriva de ultimoRegistro. */
+/* Colunas da lista de funcionários: nome e cargo dividem a sobra; status, inconsistências,
+   pendências e ação têm largura fixa e são centralizados (título e conteúdo no mesmo eixo). */
+type SubAbaDetalhe =
+  | "registros"
+  | "historico"
+  | "periodos"
+  | "solicitacoes"
+  | "bancoHoras"
+  | "documentos"
+  | "folhasAssinadas"
+  | "ferias";
+
+/** Para onde o detalhe do funcionário abre (links da lista). */
+interface DestinoDetalhe {
+  subAba?: SubAbaDetalhe;
+  mes?: number;
+  ano?: number;
+}
+
+/** Texto que leva à informação: mantém a aparência da coluna e ganha sublinhado ao apontar. */
+function LinkCelula({
+  onClick,
+  titulo,
+  children
+}: {
+  onClick: () => void;
+  titulo: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={titulo}
+      aria-label={titulo}
+      className="link-celula"
+      style={{
+        background: "none",
+        border: "none",
+        padding: 0,
+        margin: 0,
+        font: "inherit",
+        color: "inherit",
+        cursor: "pointer",
+        textAlign: "center",
+        lineHeight: "inherit"
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+const COLUNAS_FUNCIONARIOS = "minmax(230px,1.25fr) minmax(220px,1.5fr) 112px 148px 72px 116px";
+
+const MOTIVO_INCONSISTENCIA: Record<string, string> = {
+  SEM_REGISTRO: "sem registro",
+  SEM_ENTRADA: "sem entrada",
+  SEM_SAIDA: "sem saída",
+  INTERVALO_ABERTO: "intervalo sem retorno",
+  PAUSA_ABERTA: "pausa sem retorno"
+};
+
+/** "2 sem registro · 1 sem saída" */
+function textoInconsistencias(lista: Funcionario["inconsistencias"]): string {
+  const total = new Map<string, number>();
+  for (const d of lista ?? []) for (const m of d.motivos) total.set(m, (total.get(m) ?? 0) + 1);
+  return [...total].map(([m, n]) => `${n} ${MOTIVO_INCONSISTENCIA[m] ?? m}`).join(" · ");
+}
+
+/** Uma linha por dia: "03/11: sem saída" (dica ao passar o mouse e CSV). */
+function datasInconsistencias(lista: Funcionario["inconsistencias"]): string {
+  return (lista ?? [])
+    .map(
+      (d) =>
+        `${d.dia.split("-").reverse().slice(0, 2).join("/")}: ${d.motivos
+          .map((m) => MOTIVO_INCONSISTENCIA[m] ?? m)
+          .join(", ")}`
+    )
+    .join("\n");
+}
+
 function statusPontoFuncionario(f: Funcionario): "presente" | "ausente" {
   if (f.statusPonto === "presente" || f.statusPonto === "ausente") return f.statusPonto;
   const u = f.ultimoRegistro;
@@ -646,15 +737,7 @@ function resolverEndpointInfo(
   return local ? { titulo: null, desc: local.desc, categoria: local.categoria } : null;
 }
 
-type Aba =
-  | "funcionarios"
-  | "registros"
-  | "solicitacoes"
-  | "periodos"
-  | "logs"
-  | "validacoes"
-  | "saude"
-  | "ferias";
+type Aba = "funcionarios" | "registros" | "solicitacoes" | "periodos" | "saude" | "ferias";
 
 /* ═══════════════════════════════════════════════
    UTILITÁRIOS
@@ -750,7 +833,7 @@ function statusSolBadge(status: string) {
       label: "Aguardando Doc. Funcionário"
     };
   if (status === "AGUARDANDO_GESTOR_RH")
-    return { bg: "rgba(122,30,38,0.10)", color: "#7a1e26", label: "Aguardando Gerente de RH" };
+    return { bg: "rgba(122,30,38,0.10)", color: "#7a1e26", label: "Aguardando Chefe de RH" };
   if (status === "APROVADA")
     return { bg: "rgba(47,125,79,0.12)", color: "#2f7d4f", label: "Aprovada pelo RH" };
   if (status === "REJEITADA_GESTOR")
@@ -1144,11 +1227,15 @@ function TabFuncionarios({
   const [loading, setLoading] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
   const [busca, setBusca] = useState("");
-  const [filtroAtivo, setFiltroAtivo] = useState("true");
   const [filtroStatusPonto, setFiltroStatusPonto] = useState(initialStatusPonto);
   const [dataInicio, setDataInicio] = useState(primeiroDiaMes);
   const [dataFim, setDataFim] = useState(hojeIso);
   const [selecionado, setSelecionado] = useState<Funcionario | null>(null);
+  const [destino, setDestino] = useState<DestinoDetalhe>({});
+  const abrirDetalhe = (f: Funcionario, d: DestinoDetalhe = {}) => {
+    setDestino(d);
+    setSelecionado(f);
+  };
 
   const carregar = useCallback(async () => {
     setLoading(true);
@@ -1156,7 +1243,6 @@ function TabFuncionarios({
     try {
       const params = new URLSearchParams();
       if (busca) params.set("busca", busca);
-      if (filtroAtivo !== "") params.set("ativo", filtroAtivo);
       if (filtroStatusPonto) params.set("statusPonto", filtroStatusPonto);
       if (dataInicio) params.set("dataInicio", dataInicio);
       if (dataFim) params.set("dataFim", dataFim);
@@ -1172,7 +1258,7 @@ function TabFuncionarios({
     } finally {
       setLoading(false);
     }
-  }, [token, busca, filtroAtivo, filtroStatusPonto, dataInicio, dataFim]);
+  }, [token, busca, filtroStatusPonto, dataInicio, dataFim]);
 
   useEffect(() => {
     carregar();
@@ -1192,8 +1278,9 @@ function TabFuncionarios({
         Andar: f.andar ?? "",
         Status: f.ativo ? "Ativo" : "Inativo",
         StatusPonto: statusPontoFuncionario(f) === "presente" ? "Presente" : "Ausente",
-        HorasExtras: f.solicitacoesPendentes > 0 ? "0h00m" : f.periodoFormatado.horasExtras,
-        HorasFalta: f.solicitacoesPendentes > 0 ? "0h00m" : f.periodoFormatado.horasFalta,
+        DiasComInconsistencia: f.inconsistencias?.length ?? 0,
+        Inconsistencias: textoInconsistencias(f.inconsistencias),
+        DatasInconsistentes: datasInconsistencias(f.inconsistencias),
         SolicitacoesPendentes: f.solicitacoesPendentes
       })),
       `funcionarios_${dataInicio}_${dataFim}.csv`
@@ -1206,6 +1293,7 @@ function TabFuncionarios({
         funcionario={selecionado}
         token={token}
         isSuperAdmin={isSuperAdmin}
+        destino={destino}
         onBack={() => setSelecionado(null)}
       />
     );
@@ -1234,16 +1322,6 @@ function TabFuncionarios({
             placeholder="Nome, matrícula, cargo…"
           />
         </div>
-        <SelectField
-          label="Cadastro"
-          value={filtroAtivo}
-          onChange={setFiltroAtivo}
-          options={[
-            { value: "", label: "Todos" },
-            { value: "true", label: "Ativos" },
-            { value: "false", label: "Inativos" }
-          ]}
-        />
         <SelectField
           label="Ponto"
           value={filtroStatusPonto}
@@ -1297,7 +1375,9 @@ function TabFuncionarios({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "2fr 1fr 110px 1fr 1fr 100px",
+            gridTemplateColumns: COLUNAS_FUNCIONARIOS,
+            columnGap: 16,
+            alignItems: "center",
             padding: "10px 16px",
             background: "var(--cream-50)",
             borderBottom: "1px solid rgba(122,30,38,0.08)"
@@ -1307,23 +1387,29 @@ function TabFuncionarios({
             "Funcionário",
             "Cargo / Gerência",
             "Status ponto",
-            "Extras / Falta",
+            "Inconsistências no período",
             "Sol. pend.",
             ""
-          ].map((c) => (
-            <span
-              key={c || "acao"}
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.10em",
-                color: "var(--ink-500)"
-              }}
-            >
-              {c}
-            </span>
-          ))}
+          ].map((c) => {
+            const estreita =
+              c === "Status ponto" || c === "Inconsistências no período" || c === "Sol. pend.";
+            return (
+              <span
+                key={c || "acao"}
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  textTransform: "uppercase",
+                  letterSpacing: estreita ? "0.04em" : "0.10em",
+                  lineHeight: 1.35,
+                  color: "var(--ink-500)",
+                  textAlign: estreita ? "center" : "left"
+                }}
+              >
+                {c}
+              </span>
+            );
+          })}
         </div>
 
         {loading ? (
@@ -1336,25 +1422,24 @@ function TabFuncionarios({
           </p>
         ) : (
           lista.map((f) => {
-            const comPendentes = f.solicitacoesPendentes > 0;
-            const horasExtras = comPendentes ? "0h00m" : f.periodoFormatado.horasExtras;
-            const horasFalta = comPendentes ? "0h00m" : f.periodoFormatado.horasFalta;
+            const qtdInconsistencias = f.inconsistencias?.length ?? 0;
             const presente = statusPontoFuncionario(f) === "presente";
             return (
               <div
                 key={f.id}
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "2fr 1fr 110px 1fr 1fr 100px",
+                  gridTemplateColumns: COLUNAS_FUNCIONARIOS,
+                  columnGap: 16,
                   padding: "12px 16px",
                   borderBottom: "1px solid rgba(122,30,38,0.04)",
                   alignItems: "center"
                 }}
               >
                 {/* Funcionário */}
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                   <FuncAvatar name={f.user.name} fotoUrl={f.fotoPerfilUrl} size={32} />
-                  <div>
+                  <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                     <p
                       style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-900)", margin: 0 }}
                     >
@@ -1391,34 +1476,72 @@ function TabFuncionarios({
                   )}
                 </div>
                 {/* Status do ponto */}
-                <div>
-                  <Badge
-                    label={presente ? "Presente" : "Ausente"}
-                    bg={presente ? "rgba(47,125,79,0.12)" : "rgba(198,127,0,0.12)"}
-                    color={presente ? "#2f7d4f" : "#c67f00"}
-                  />
+                <div style={{ textAlign: "center" }}>
+                  <LinkCelula
+                    titulo={`Ver os registros de ponto de ${f.user.name}`}
+                    onClick={() => abrirDetalhe(f, { subAba: "registros" })}
+                  >
+                    <Badge
+                      label={presente ? "Presente" : "Ausente"}
+                      bg={presente ? "rgba(47,125,79,0.12)" : "rgba(198,127,0,0.12)"}
+                      color={presente ? "#2f7d4f" : "#c67f00"}
+                    />
+                  </LinkCelula>
                 </div>
-                {/* Extras / Falta */}
-                <div>
-                  <p style={{ fontSize: 11, color: "#2f7d4f", margin: 0 }}>+{horasExtras}</p>
-                  <p style={{ fontSize: 11, color: "#c8393f", margin: "1px 0 0" }}>-{horasFalta}</p>
+                {/* Inconsistências no período */}
+                <div
+                  title={datasInconsistencias(f.inconsistencias) || undefined}
+                  style={{ textAlign: "center", lineHeight: 1.35 }}
+                >
+                  {qtdInconsistencias ? (
+                    <LinkCelula
+                      titulo={`Abrir o histórico de ${f.user.name} no mês da primeira inconsistência`}
+                      onClick={() => {
+                        const primeiro = [...(f.inconsistencias ?? [])].sort((a, b) =>
+                          a.dia.localeCompare(b.dia)
+                        )[0].dia;
+                        abrirDetalhe(f, {
+                          subAba: "historico",
+                          ano: Number(primeiro.slice(0, 4)),
+                          mes: Number(primeiro.slice(5, 7))
+                        });
+                      }}
+                    >
+                      <Badge
+                        label={`${qtdInconsistencias} dia${qtdInconsistencias > 1 ? "s" : ""}`}
+                        bg="rgba(200,57,63,0.10)"
+                        color="#c8393f"
+                      />
+                      <p style={{ fontSize: 11, color: "var(--ink-500)", margin: "3px 0 0" }}>
+                        {textoInconsistencias(f.inconsistencias)}
+                      </p>
+                    </LinkCelula>
+                  ) : (
+                    <span style={{ fontSize: 11.5, color: "#2f7d4f" }}>Sem inconsistências</span>
+                  )}
                 </div>
                 {/* Pendentes */}
-                <div>
+                <div style={{ textAlign: "center" }}>
                   {f.solicitacoesPendentes > 0 ? (
-                    <Badge
-                      label={String(f.solicitacoesPendentes)}
-                      bg="rgba(198,127,0,0.12)"
-                      color="#c67f00"
-                    />
+                    <LinkCelula
+                      titulo={`Ver as solicitações de ${f.user.name}`}
+                      onClick={() => abrirDetalhe(f, { subAba: "solicitacoes" })}
+                    >
+                      <Badge
+                        label={String(f.solicitacoesPendentes)}
+                        bg="rgba(198,127,0,0.12)"
+                        color="#c67f00"
+                      />
+                    </LinkCelula>
                   ) : (
                     <span style={{ fontSize: 11, color: "var(--ink-400)" }}>0</span>
                   )}
                 </div>
                 {/* Ação */}
                 <button
-                  onClick={() => setSelecionado(f)}
+                  onClick={() => abrirDetalhe(f)}
                   style={{
+                    justifySelf: "end",
                     padding: "6px 12px",
                     borderRadius: "var(--radius-md)",
                     border: "1px solid rgba(122,30,38,0.20)",
@@ -1446,23 +1569,16 @@ function DetalhesFuncionario({
   funcionario,
   token,
   isSuperAdmin = false,
+  destino,
   onBack
 }: {
   funcionario: Funcionario;
   token: string;
   isSuperAdmin?: boolean;
+  destino?: DestinoDetalhe;
   onBack: () => void;
 }) {
-  const [subAba, setSubAba] = useState<
-    | "registros"
-    | "historico"
-    | "periodos"
-    | "solicitacoes"
-    | "bancoHoras"
-    | "documentos"
-    | "folhasAssinadas"
-    | "ferias"
-  >("registros");
+  const [subAba, setSubAba] = useState<SubAbaDetalhe>(destino?.subAba ?? "registros");
   const podeAuditoriaDet = usePodeAuditoria();
   const podeArquivosFiscais = podeAuditoriaDet("auditoria.funcionarios.arquivos-fiscais");
   const [arquivoFiscal, setArquivoFiscal] = useState<"AFD" | "AEJ" | null>(null);
@@ -1942,7 +2058,12 @@ function DetalhesFuncionario({
       ) : subAba === "registros" ? (
         <RegistrosPorDia registros={registros} />
       ) : subAba === "historico" ? (
-        <TabHistoricoFunc funcionarioId={funcionario.id} token={token} />
+        <TabHistoricoFunc
+          funcionarioId={funcionario.id}
+          token={token}
+          mesInicial={destino?.mes}
+          anoInicial={destino?.ano}
+        />
       ) : subAba === "solicitacoes" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <PainelNovaSolicitacaoRh
@@ -3275,7 +3396,7 @@ function TabSolicitacoes({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Modal aprovação Gerente de RH */}
+      {/* Modal aprovação Chefe de RH */}
       {modalAdminSol && (
         <div
           style={{
@@ -3453,7 +3574,7 @@ function TabSolicitacoes({
             { value: "PENDENTE", label: "Aguardando Chefe" },
             { value: "AGUARDANDO_RH", label: "Aguardando RH" },
             { value: "AGUARDANDO_DOCUMENTO_FUNCIONARIO", label: "Aguardando Doc. Funcionário" },
-            { value: "AGUARDANDO_GESTOR_RH", label: "Aguardando Gerente de RH" },
+            { value: "AGUARDANDO_GESTOR_RH", label: "Aguardando Chefe de RH" },
             { value: "APROVADA", label: "Aprovadas pelo RH" },
             { value: "REJEITADA_GESTOR", label: "Rejeitadas pelo Chefe" },
             { value: "REJEITADA_RH", label: "Rejeitadas pelo RH" },
@@ -3588,6 +3709,7 @@ function QuadroSolicitacoes({
   onRejeitarAdmin?: (s: Solicitacao) => void;
 }) {
   const [aberto, setAberto] = useState<Set<string>>(new Set());
+  const { user: eu } = useAuth();
   if (loading) return <Loading />;
   if (!solicitacoes.length)
     return (
@@ -3664,33 +3786,45 @@ function QuadroSolicitacoes({
                     >
                       <TextoComSetaHorario texto={textoResumo(s)} />
                     </span>
+                    {s.tipo === "CORRECAO_PONTO" && correcaoLancadaPeloRh(s.metadados) && (
+                      <TagOrigemFerias meta={{ origem: "RH" }} />
+                    )}
                   </td>
                   <td style={{ whiteSpace: "nowrap" }}>{fmtDate(s.dataReferencia)}</td>
                   <td style={{ whiteSpace: "nowrap" }}>{fmtDate(s.createdAt)}</td>
                   <td>
                     <Badge label={bd.label} bg={bd.bg} color={bd.color} />
                     <AfastamentoGeradoLinhas lista={s.afastamentos} />
-                    {correcaoRh && isPontoAdmin && onAprovarAdmin && onRejeitarAdmin && (
-                      <div
-                        style={{ display: "flex", gap: 6, marginTop: 6 }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          className="btn btn-sm"
-                          style={{ background: "#2f7d4f", color: "#fff" }}
-                          onClick={() => onAprovarAdmin(s)}
-                        >
-                          Aprovar
-                        </button>
-                        <button
-                          className="btn btn-sm"
-                          style={{ background: "#c8393f", color: "#fff" }}
-                          onClick={() => onRejeitarAdmin(s)}
-                        >
-                          Rejeitar
-                        </button>
+                    {correcaoRh && isPontoAdmin && euLanceiCorrecaoRh(s.metadados, eu) && (
+                      <div style={{ fontSize: 11, color: "var(--ink-500)", marginTop: 6 }}>
+                        Você lançou esta correção: outra pessoa decide.
                       </div>
                     )}
+                    {correcaoRh &&
+                      isPontoAdmin &&
+                      !euLanceiCorrecaoRh(s.metadados, eu) &&
+                      onAprovarAdmin &&
+                      onRejeitarAdmin && (
+                        <div
+                          style={{ display: "flex", gap: 6, marginTop: 6 }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            className="btn btn-sm"
+                            style={{ background: "#2f7d4f", color: "#fff" }}
+                            onClick={() => onAprovarAdmin(s)}
+                          >
+                            Aprovar
+                          </button>
+                          <button
+                            className="btn btn-sm"
+                            style={{ background: "#c8393f", color: "#fff" }}
+                            onClick={() => onRejeitarAdmin(s)}
+                          >
+                            Rejeitar
+                          </button>
+                        </div>
+                      )}
                   </td>
                 </tr>
                 {exp && (
@@ -3975,6 +4109,7 @@ function TabelaSolicitacoes({
   onAprovarAdmin?: (s: Solicitacao) => void;
   onRejeitarAdmin?: (s: Solicitacao) => void;
 }) {
+  const { user: eu } = useAuth();
   if (loading) return <Loading />;
   if (!solicitacoes.length)
     return (
@@ -4102,6 +4237,11 @@ function TabelaSolicitacoes({
                 "DOCUMENTO_VIA_CHEFE"
               ].includes(s.tipo) && <AbonoDetalheBlock meta={s.metadados} />}
               {s.tipo === "ATESTADO" && <AlterarCidRh solicitacaoId={s.id} meta={s.metadados} />}
+              {s.tipo === "CORRECAO_PONTO" && correcaoLancadaPeloRh(s.metadados) && (
+                <p style={{ margin: "6px 0 0" }}>
+                  <TagOrigemFerias meta={{ origem: "RH" }} />
+                </p>
+              )}
               {s.tipo === "CORRECAO_PONTO" && <AvisoInterjornadaBlock meta={s.metadados} />}
               {(s.tipo === "ATESTADO" ||
                 s.tipo === "ENVIO_DOCUMENTO_RH" ||
@@ -4227,46 +4367,55 @@ function TabelaSolicitacoes({
                   {fmtDate(s.resolvidoEm)}
                 </span>
               )}
-              {isCorrecaoRH && isPontoAdmin && onAprovarAdmin && onRejeitarAdmin && (
-                <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                  <button
-                    onClick={() => onAprovarAdmin(s)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "5px 12px",
-                      border: "none",
-                      borderRadius: "var(--radius-md)",
-                      background: "#2f7d4f",
-                      color: "#fff",
-                      cursor: "pointer",
-                      fontSize: 11.5,
-                      fontWeight: 600
-                    }}
-                  >
-                    <CheckCircleIcon size={12} /> Aprovar
-                  </button>
-                  <button
-                    onClick={() => onRejeitarAdmin(s)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "5px 12px",
-                      border: "none",
-                      borderRadius: "var(--radius-md)",
-                      background: "#c8393f",
-                      color: "#fff",
-                      cursor: "pointer",
-                      fontSize: 11.5,
-                      fontWeight: 600
-                    }}
-                  >
-                    Rejeitar
-                  </button>
-                </div>
+              {isCorrecaoRH && isPontoAdmin && euLanceiCorrecaoRh(s.metadados, eu) && (
+                <span style={{ fontSize: 11, color: "var(--ink-500)" }}>
+                  Você lançou esta correção: outra pessoa decide.
+                </span>
               )}
+              {isCorrecaoRH &&
+                isPontoAdmin &&
+                !euLanceiCorrecaoRh(s.metadados, eu) &&
+                onAprovarAdmin &&
+                onRejeitarAdmin && (
+                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                    <button
+                      onClick={() => onAprovarAdmin(s)}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "5px 12px",
+                        border: "none",
+                        borderRadius: "var(--radius-md)",
+                        background: "#2f7d4f",
+                        color: "#fff",
+                        cursor: "pointer",
+                        fontSize: 11.5,
+                        fontWeight: 600
+                      }}
+                    >
+                      <CheckCircleIcon size={12} /> Aprovar
+                    </button>
+                    <button
+                      onClick={() => onRejeitarAdmin(s)}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "5px 12px",
+                        border: "none",
+                        borderRadius: "var(--radius-md)",
+                        background: "#c8393f",
+                        color: "#fff",
+                        cursor: "pointer",
+                        fontSize: 11.5,
+                        fontWeight: 600
+                      }}
+                    >
+                      Rejeitar
+                    </button>
+                  </div>
+                )}
             </div>
           </div>
         );
@@ -4310,6 +4459,7 @@ interface JornadaHistorico {
   atestadoTempoRetornoMin?: number;
   atestadoTempoIdaMin?: number;
   vigenciaDesde: string | null;
+  lactante?: { inicio: string; fim: string; minutosDia: number } | null;
 }
 
 const JORNADA_PADRAO_AUD: JornadaHistorico = {
@@ -4667,6 +4817,15 @@ function prepararRegsAtestadoH(opts: {
   const temFimAlmoco = fora.some((r) => r.tipo === "FIM_INTERVALO");
   const semAlmoco = temInicioAlmoco && temFimAlmoco ? false : matutino || !temInicioAlmoco;
   let registros = semAlmoco ? normalizarRegsSemAlmocoH(fora) : fora;
+  /* Almoço não é hora trabalhada: mesma regra do backend (descontarAlmocoCanonicoComoPausa). */
+  if (semAlmoco) {
+    registros = descontarAlmocoCanonicoComoPausa(registros, {
+      horaEntrada: opts.horaEntrada,
+      horaSaida: opts.horaSaida,
+      almocoMinMin: opts.jornada.almocoMinMin,
+      almocoPodeIniciarA: opts.jornada.almocoPodeIniciarA
+    }).registros;
+  }
   const marco = marcoAtestadoH(opts.hi, opts.hf, opts.horaEntrada, opts.horaSaida, opts.jornada);
   let fimTrabalhoMin = fimTrabalhoMinH(registros);
   if (
@@ -6522,7 +6681,7 @@ function ModalCorrecaoRH({
               lineHeight: 1.5
             }}
           >
-            ℹ️ Esta correção será enviada ao <strong>Gerente de RH</strong> para aprovação. O
+            ℹ️ Esta correção será enviada ao <strong>Chefe de RH</strong> para aprovação. O
             histórico só será alterado após aprovação.
           </div>
 
@@ -6754,12 +6913,22 @@ function PainelLiberacaoBancoRh({
   );
 }
 
-function TabHistoricoFunc({ funcionarioId, token }: { funcionarioId: string; token: string }) {
+function TabHistoricoFunc({
+  funcionarioId,
+  token,
+  mesInicial,
+  anoInicial
+}: {
+  funcionarioId: string;
+  token: string;
+  mesInicial?: number;
+  anoInicial?: number;
+}) {
   const podeAuditoria = usePodeAuditoria();
   const podeCorrigirPonto = podeAuditoria("auditoria.funcionarios.corrigir-ponto");
   const hoje = new Date();
-  const [mes, setMes] = useState(hoje.getMonth() + 1);
-  const [ano, setAno] = useState(hoje.getFullYear());
+  const [mes, setMes] = useState(mesInicial ?? hoje.getMonth() + 1);
+  const [ano, setAno] = useState(anoInicial ?? hoje.getFullYear());
   const [dias, setDias] = useState<DiaHist[]>([]);
   const [jornadaInfo, setJornadaInfo] = useState<JornadaHistorico | null>(null);
   /* Saldo por dia do banco de horas do mês (mesma conta da página do funcionário). */
@@ -7035,7 +7204,7 @@ function TabHistoricoFunc({ funcionarioId, token }: { funcionarioId: string; tok
             fontWeight: 500
           }}
         >
-          ✅ Solicitação de correção enviada ao Gerente de RH para aprovação.
+          ✅ Solicitação de correção enviada ao Chefe de RH para aprovação.
         </div>
       )}
 
@@ -7146,6 +7315,7 @@ function TabHistoricoFunc({ funcionarioId, token }: { funcionarioId: string; tok
                 : ""}
             </span>
           )}
+          <BadgeLactante vigencia={jornadaInfo?.lactante} mes={mes} ano={ano} />
           <span className="badge badge-green">{totalOK} dias OK</span>
           {totalInconsistentes > 0 && (
             <span
@@ -7469,7 +7639,7 @@ function TabHistoricoFunc({ funcionarioId, token }: { funcionarioId: string; tok
         {[
           {
             cls: "badge-green",
-            l: "OK / OK - Home Office / OK - Híbrido (ciclo de batidas completo)"
+            l: "OK / OK - Home Office / OK - Híbrido - Home Office (ciclo de batidas completo)"
           },
           { cls: "badge-amber", l: "Em andamento (dia de hoje)" },
           { cls: "badge-orange", l: "Inconsistente (registro iniciado e não completado)" },
@@ -7530,7 +7700,10 @@ function PainelFerias({
     hasRole("RH_AUDITORIA");
   const podeAuditoriaFerias = usePodeAuditoria();
   const podeConfigurar = papelRh && podeAuditoriaFerias("auditoria.funcionarios.ferias");
-  const [formRh, setFormRh] = useState<{ alterar: Solicitacao | null } | null>(null);
+  const [formRh, setFormRh] = useState<{
+    alterar: Solicitacao | null;
+    consolidar?: boolean;
+  } | null>(null);
   const [cancelando, setCancelando] = useState<Solicitacao | null>(null);
   const [justCancel, setJustCancel] = useState("");
   const [enviandoCancel, setEnviandoCancel] = useState(false);
@@ -7568,7 +7741,7 @@ function PainelFerias({
     PENDENTE: { label: "Aguardando Chefe", cls: "badge-amber" },
     AGUARDANDO_RH: { label: "Aguardando RH", cls: "badge-blue" },
     AGUARDANDO_DOCUMENTO_FUNCIONARIO: { label: "Aguard. doc. funcionário", cls: "badge-amber" },
-    AGUARDANDO_GESTOR_RH: { label: "Aguardando Gerente de RH", cls: "badge-amber" },
+    AGUARDANDO_GESTOR_RH: { label: "Aguardando Chefe de RH", cls: "badge-amber" },
     APROVADA: { label: "Aprovada", cls: "badge-green" },
     REJEITADA_GESTOR: { label: "Rej. Chefe", cls: "badge-red" },
     REJEITADA_RH: { label: "Rej. RH", cls: "badge-red" },
@@ -7584,7 +7757,7 @@ function PainelFerias({
   async function aceitarComoGerenteRh(sol: Solicitacao) {
     if (
       !window.confirm(
-        "Aceitar estas férias como Gerente de RH, no lugar do chefe imediato? O chefe será avisado e não precisará mais decidir."
+        "Aceitar estas férias como Chefe de RH, no lugar do chefe imediato? O chefe será avisado e não precisará mais decidir."
       )
     )
       return;
@@ -7593,7 +7766,7 @@ function PainelFerias({
     try {
       await api.patch(`/auditoria/gestao/solicitacoes/${sol.id}`, {
         decisao: "APROVAR",
-        observacao: "Aceite discricionário do Gerente de RH."
+        observacao: "Aceite discricionário do Chefe de RH."
       });
       setMsgRh({
         ok: true,
@@ -7643,16 +7816,29 @@ function PainelFerias({
               </p>
             </div>
             {!formRh && saldo && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => {
-                  setMsgRh(null);
-                  setFormRh({ alterar: null });
-                }}
-              >
-                ＋ Agendar férias
-              </button>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setMsgRh(null);
+                    setFormRh({ alterar: null });
+                  }}
+                >
+                  ＋ Agendar férias
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  title="Registrar férias já formalizadas e aprovadas por outros meios, sem passar pelo fluxo"
+                  onClick={() => {
+                    setMsgRh(null);
+                    setFormRh({ alterar: null, consolidar: true });
+                  }}
+                >
+                  ✔ Consolidar férias aprovadas
+                </button>
+              </div>
             )}
           </div>
           {msgRh && (
@@ -7669,7 +7855,8 @@ function PainelFerias({
           )}
           {formRh && saldo && (
             <FormFeriasRh
-              key={formRh.alterar?.id ?? "novo"}
+              key={formRh.alterar?.id ?? (formRh.consolidar ? "consolidar" : "novo")}
+              consolidar={!!formRh.consolidar}
               funcionarioId={funcionarioId}
               token={token}
               ciclos={saldo.ciclos ?? []}
@@ -7768,8 +7955,8 @@ function PainelFerias({
                 saldo.diasDisponiveis,
                 saldo.diasDisponiveis > 0 ? "#2f7d4f" : "var(--ink-500)"
               ],
-              ["Já gozados", saldo.diasGozados ?? 0, "var(--ink-700)"],
-              ["Agendados", saldo.diasAgendados ?? saldo.diasGozo, "var(--ink-700)"],
+              ["Já usufruídos", saldo.diasGozados ?? 0, "var(--ink-700)"],
+              ["Programados", saldo.diasAgendados ?? saldo.diasGozo, "var(--ink-700)"],
               ["Já vendidos", saldo.diasVendidos, "var(--ink-700)"],
               ["Total vencido", saldo.totalVencido, "var(--ink-700)"],
               ["Ciclos vencidos", saldo.ciclosVencidos, "var(--ink-700)"]
@@ -7825,6 +8012,8 @@ function PainelFerias({
           Data de admissão não cadastrada. O saldo de férias não pode ser calculado.
         </div>
       )}
+
+      <LinhaDoTempoFerias funcionarioId={funcionarioId} token={token} versao={historico} />
 
       {/* Histórico */}
       <div
@@ -7932,13 +8121,22 @@ function PainelFerias({
                         alignItems: "flex-start"
                       }}
                     >
-                      {s.guiaMedicoUrl && (
-                        <LinksDocumentosFerias
-                          meta={s.metadados as Record<string, unknown> | null}
-                          guiaMedicoUrl={s.guiaMedicoUrl}
-                          style={{ marginTop: 0 }}
-                        />
-                      )}
+                      {s.guiaMedicoUrl &&
+                        !(
+                          podeConfigurar &&
+                          [
+                            "AGUARDANDO_RH",
+                            "AGUARDANDO_DOCUMENTO_FUNCIONARIO",
+                            "APROVADA"
+                          ].includes(s.status) &&
+                          Array.isArray(meta?.documentosFerias)
+                        ) && (
+                          <LinksDocumentosFerias
+                            meta={s.metadados as Record<string, unknown> | null}
+                            guiaMedicoUrl={s.guiaMedicoUrl}
+                            style={{ marginTop: 0 }}
+                          />
+                        )}
                       {s.documentoRetornoUrl && !Array.isArray(meta?.documentosFerias) && (
                         <LinkDocumentoAnexado
                           href={s.documentoRetornoUrl}
@@ -7992,7 +8190,7 @@ function PainelFerias({
                   >
                     <span style={{ flex: "1 1 260px" }}>
                       Próximo passo: o <strong>chefe imediato</strong> aceita esta programação — ou
-                      o <strong>Gerente de RH</strong>, de forma discricionária (vale quem decidir
+                      o <strong>Chefe de RH</strong>, de forma discricionária (vale quem decidir
                       primeiro). Depois do aceite, envie o Aviso e o Recibo de Férias aqui mesmo.
                     </span>
                     {ehGerenteRh && podeConfigurar && (
@@ -8002,7 +8200,7 @@ function PainelFerias({
                         disabled={aceitandoId === s.id}
                         onClick={() => void aceitarComoGerenteRh(s)}
                       >
-                        {aceitandoId === s.id ? "Aceitando…" : "Aceitar como Gerente de RH"}
+                        {aceitandoId === s.id ? "Aceitando…" : "Aceitar como Chefe de RH"}
                       </button>
                     )}
                   </div>
@@ -8019,7 +8217,7 @@ function PainelFerias({
                   >
                     ✔ Aceita{" "}
                     {(meta!.aceite as { por?: string }).por === "GERENTE_RH"
-                      ? "pelo Gerente de RH"
+                      ? "pelo Chefe de RH"
                       : "pelo chefe imediato"}{" "}
                     {(meta!.aceite as { nome?: string }).nome ?? ""}
                     {(meta!.aceite as { em?: string }).em
@@ -8034,52 +8232,63 @@ function PainelFerias({
                     <div
                       style={{
                         flexBasis: "100%",
-                        padding: "10px 12px",
-                        border: "1px solid rgba(47,125,79,0.25)",
-                        borderRadius: "var(--radius-md)",
-                        background: "rgba(47,125,79,0.04)"
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6
                       }}
                     >
                       <p
                         style={{
-                          margin: "0 0 8px",
+                          margin: 0,
                           fontSize: 12,
                           fontWeight: 700,
                           color: "#2f7d4f"
                         }}
                       >
-                        Documentos de férias
+                        Períodos e documentos
                       </p>
-                      <BlocoDocumentosFeriasRh s={s} onAtualizado={onRecarregar} />
+                      {s.status === "APROVADA" ? (
+                        <PeriodosFeriasRh
+                          solicitacao={s}
+                          funcionarioId={funcionarioId}
+                          token={token}
+                          onAtualizado={onRecarregar}
+                        />
+                      ) : (
+                        <BlocoDocumentosFeriasRh s={s} onAtualizado={onRecarregar} />
+                      )}
                     </div>
                   )}
-                {podeConfigurar && STATUS_FERIAS_AJUSTAVEIS.includes(s.status) && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => {
-                        setMsgRh(null);
-                        setCancelando(null);
-                        setFormRh({ alterar: s });
-                      }}
-                    >
-                      Alterar
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{ color: "var(--red)" }}
-                      onClick={() => {
-                        setMsgRh(null);
-                        setFormRh(null);
-                        setCancelando(s);
-                      }}
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                )}
+                {/* Aprovadas: as ações ficam em cada período (Alterar/Cancelar/Reagendar). */}
+                {podeConfigurar &&
+                  STATUS_FERIAS_AJUSTAVEIS.includes(s.status) &&
+                  s.status !== "APROVADA" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setMsgRh(null);
+                          setCancelando(null);
+                          setFormRh({ alterar: s });
+                        }}
+                      >
+                        Alterar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: "var(--red)" }}
+                        onClick={() => {
+                          setMsgRh(null);
+                          setFormRh(null);
+                          setCancelando(s);
+                        }}
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  )}
               </div>
             );
           })}
@@ -10129,7 +10338,7 @@ function TabValidacoes({ token }: { token: string }) {
   }, [token]);
 
   function baixarPdf(id: string, nomePessoa: string, m: number, a: number) {
-    const filename = nomeArquivoRelatorioMes(m, a, { nomePessoa });
+    const filename = nomeArquivoFolha(nomePessoa, m, a);
     api
       .download(`/auditoria/assinaturas/${id}/pdf`, filename, token)
       .catch((e: unknown) =>
@@ -10700,8 +10909,6 @@ const ABAS: { id: Aba; label: string; icon: React.ReactNode }[] = [
   { id: "registros", label: "Registros", icon: iconeAba("🕒") },
   { id: "solicitacoes", label: "Solicitações", icon: iconeAba("📥") },
   { id: "periodos", label: "Banco de Horas", icon: iconeAba("📈") },
-  { id: "logs", label: "Logs", icon: iconeAba("🛡️") },
-  { id: "validacoes", label: "Validações", icon: iconeAba("✅") },
   { id: "saude", label: "Saúde Ocupacional", icon: iconeAba("🩺") },
   { id: "ferias", label: "Férias", icon: iconeAba("🌴") }
 ];
@@ -10709,6 +10916,7 @@ const ABAS: { id: Aba; label: string; icon: React.ReactNode }[] = [
 export function AuditoriaPage() {
   const { user, token, hasRole, permissoesRhCarregadas } = useAuth();
   const podeAuditoria = usePodeAuditoria();
+  const navigate = useNavigate();
   const [arquivosFiscaisGrupo, setArquivosFiscaisGrupo] = useState(false);
   const [aba, setAba] = useState<Aba>("funcionarios");
   const [funcionariosStatusPonto, setFuncionariosStatusPonto] = useState<
@@ -10732,12 +10940,13 @@ export function AuditoriaPage() {
     registros: "auditoria.registros",
     solicitacoes: "auditoria.solicitacoes",
     periodos: "auditoria.banco-horas",
-    logs: "auditoria.logs",
-    validacoes: "auditoria.validacoes",
     saude: "saude.exames",
     ferias: "ferias.controle"
   };
   const abasPermitidas = ABAS.filter((a) => podeAuditoria(recursoDaAba[a.id]));
+  /* Logs e Validações são páginas próprias, abertas pelos botões do cabeçalho. */
+  const podeLogs = podeAuditoria("auditoria.logs");
+  const podeValidacoes = podeAuditoria("auditoria.validacoes");
   useEffect(() => {
     if (abasPermitidas.length && !abasPermitidas.some((a) => a.id === aba)) {
       setAba(abasPermitidas[0].id);
@@ -10765,7 +10974,7 @@ export function AuditoriaPage() {
     return <Loading />;
   }
 
-  if (permissoesRhCarregadas && abasPermitidas.length === 0) {
+  if (permissoesRhCarregadas && abasPermitidas.length === 0 && !podeLogs && !podeValidacoes) {
     return <SemAcessoRh pagina="Auditoria" />;
   }
 
@@ -10774,18 +10983,45 @@ export function AuditoriaPage() {
       style={{ maxWidth: "var(--largura-pagina)", margin: "0 auto", minWidth: 0, width: "100%" }}
     >
       {/* Cabeçalho */}
-      <div style={{ marginBottom: 24, position: "relative" }}>
-        {podeAuditoria("auditoria.funcionarios.arquivos-fiscais") && (
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            style={{ position: "absolute", right: 0, top: 4 }}
-            title="AFD e AEJ da Portaria MTP 671/2021 para um grupo de funcionários"
-            onClick={() => setArquivosFiscaisGrupo(true)}
-          >
-            ⬇ Arquivos fiscais (AFD / AEJ)
-          </button>
-        )}
+      <div style={{ marginBottom: 24 }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "flex-end",
+            gap: 8,
+            flexWrap: "wrap",
+            marginBottom: 8
+          }}
+        >
+          {podeLogs && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => navigate("/ponto/auditoria/logs")}
+            >
+              🛡️ Logs
+            </button>
+          )}
+          {podeValidacoes && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => navigate("/ponto/auditoria/validacoes")}
+            >
+              ✅ Validações
+            </button>
+          )}
+          {podeAuditoria("auditoria.funcionarios.arquivos-fiscais") && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              title="AFD e AEJ da Portaria MTP 671/2021 para um grupo de funcionários"
+              onClick={() => setArquivosFiscaisGrupo(true)}
+            >
+              ⬇ Arquivos fiscais (AFD / AEJ)
+            </button>
+          )}
+        </div>
         {arquivosFiscaisGrupo && (
           <ModalArquivosFiscais tipoInicial="AFD" onClose={() => setArquivosFiscaisGrupo(false)} />
         )}
@@ -10849,22 +11085,121 @@ export function AuditoriaPage() {
         ))}
       </div>
 
-      {/* Conteúdo da aba */}
-      {aba === "funcionarios" && (
-        <TabFuncionarios
-          key={`func-${funcionariosStatusPonto || "todos"}`}
-          token={tk}
-          initialStatusPonto={funcionariosStatusPonto}
-          isSuperAdmin={!!user?.isSuperAdmin}
-        />
+      {/* Conteúdo da aba (só se o perfil libera) */}
+      {abasPermitidas.some((a) => a.id === aba) && (
+        <>
+          {aba === "funcionarios" && (
+            <TabFuncionarios
+              key={`func-${funcionariosStatusPonto || "todos"}`}
+              token={tk}
+              initialStatusPonto={funcionariosStatusPonto}
+              isSuperAdmin={!!user?.isSuperAdmin}
+            />
+          )}
+          {aba === "registros" && <TabRegistros token={tk} />}
+          {aba === "solicitacoes" && (
+            <TabSolicitacoes token={tk} isPontoAdmin={isPontoAdmin || hasRole("CHEFE_RH")} />
+          )}
+          {aba === "periodos" && <TabPeriodos token={tk} />}
+          {aba === "saude" && <SaudeOcupacionalPage embutida />}
+          {aba === "ferias" && <FeriasControlePage embutida />}
+        </>
       )}
-      {aba === "registros" && <TabRegistros token={tk} />}
-      {aba === "solicitacoes" && <TabSolicitacoes token={tk} isPontoAdmin={isPontoAdmin} />}
-      {aba === "periodos" && <TabPeriodos token={tk} />}
-      {aba === "logs" && <TabLogs token={tk} />}
-      {aba === "validacoes" && <TabValidacoes token={tk} />}
-      {aba === "saude" && <SaudeOcupacionalPage embutida />}
-      {aba === "ferias" && <FeriasControlePage embutida />}
     </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════
+   PÁGINAS PRÓPRIAS: LOGS E VALIDAÇÕES
+═══════════════════════════════════════════════ */
+
+function SubPaginaAuditoria({
+  recurso,
+  titulo,
+  destaque,
+  descricao,
+  children
+}: {
+  recurso: string;
+  titulo: string;
+  destaque: string;
+  descricao: string;
+  children: (token: string) => React.ReactNode;
+}) {
+  const { user, token, hasRole, permissoesRhCarregadas } = useAuth();
+  const podeAuditoria = usePodeAuditoria();
+  const navigate = useNavigate();
+  const tk = token();
+  const temAcesso =
+    !!user?.isSuperAdmin ||
+    hasRole("RH_AUDITORIA") ||
+    hasRole("ponto-admin") ||
+    hasRole("PONTO_ADMIN") ||
+    hasRole("gestor") ||
+    hasRole("GESTOR_APROVACAO");
+
+  if (!tk) return <Loading />;
+  if (!temAcesso || (permissoesRhCarregadas && !podeAuditoria(recurso))) {
+    return <SemAcessoRh pagina="Auditoria" />;
+  }
+
+  return (
+    <div
+      style={{ maxWidth: "var(--largura-pagina)", margin: "0 auto", minWidth: 0, width: "100%" }}
+    >
+      <div style={{ marginBottom: 20 }}>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => navigate("/ponto/auditoria")}
+          style={{ marginBottom: 12 }}
+        >
+          ← Voltar à Auditoria
+        </button>
+        <p className="eyebrow" style={{ marginBottom: 6 }}>
+          RH / Compliance
+        </p>
+        <h1
+          style={{
+            fontSize: "clamp(22px,3vw,28px)",
+            fontFamily: "var(--font-display)",
+            lineHeight: 1.1,
+            margin: 0
+          }}
+        >
+          {titulo} <em>{destaque}</em>
+        </h1>
+        <p style={{ fontSize: 13, color: "var(--ink-500)", marginTop: 4, marginBottom: 0 }}>
+          {descricao}
+        </p>
+      </div>
+      {children(tk)}
+    </div>
+  );
+}
+
+export function AuditoriaLogsPage() {
+  return (
+    <SubPaginaAuditoria
+      recurso="auditoria.logs"
+      titulo="Logs de"
+      destaque="Auditoria"
+      descricao="Registro das ações realizadas no sistema."
+    >
+      {(tk) => <TabLogs token={tk} />}
+    </SubPaginaAuditoria>
+  );
+}
+
+export function AuditoriaValidacoesPage() {
+  return (
+    <SubPaginaAuditoria
+      recurso="auditoria.validacoes"
+      titulo="Validações e"
+      destaque="Assinaturas"
+      descricao="Geração e conferência das assinaturas do quadro mensal."
+    >
+      {(tk) => <TabValidacoes token={tk} />}
+    </SubPaginaAuditoria>
   );
 }

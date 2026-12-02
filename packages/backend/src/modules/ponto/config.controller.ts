@@ -98,9 +98,7 @@ export class ConfigController {
         if (norm(valor) === norm(atual?.[campo])) continue;
         const fn = funcaoDoCampo.get(campo);
         if (!fn) {
-          throw new ForbiddenException(
-            `O campo "${campo}" só pode ser alterado pelo Gerente de RH.`
-          );
+          throw new ForbiddenException(`O campo "${campo}" só pode ser alterado pelo Chefe de RH.`);
         }
         funcoes.add(fn);
       }
@@ -529,6 +527,7 @@ export class ConfigController {
     @Param("id") id: string,
     @Body()
     body: {
+      data?: string;
       nome?: string;
       tipo?: string;
       bloqueiaRegistro?: boolean;

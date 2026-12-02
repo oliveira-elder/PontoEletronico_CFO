@@ -1,10 +1,12 @@
 import React from "react";
 import { Link } from "react-router-dom";
+import { useAuth } from "../../auth/AuthContext";
 import { FileTextIcon } from "../../components/icons";
 import { FolhasAssinadasLista } from "../../components/assinatura/FolhasAssinadasLista";
 
 /** Folhas de ponto assinadas do próprio funcionário (todas as categorias). */
 export function FolhasAssinadasPage() {
+  const { user } = useAuth();
   return (
     <div style={{ maxWidth: "var(--largura-pagina)", margin: "0 auto" }}>
       <p className="eyebrow" style={{ marginBottom: 6 }}>
@@ -39,6 +41,7 @@ export function FolhasAssinadasPage() {
         <FolhasAssinadasLista
           listaUrl="/ponto/assinaturas/folhas"
           downloadUrl={(id) => `/ponto/assinaturas/${id}/pdf`}
+          nomePessoa={user?.name}
         />
       </div>
     </div>

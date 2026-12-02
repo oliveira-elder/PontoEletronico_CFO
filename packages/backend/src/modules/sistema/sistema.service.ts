@@ -533,7 +533,7 @@ export class SistemaService {
       "SISTEMA_START_SOLICITADO",
       "Start do sistema — aguardando aprovação GERTI",
       `Foi solicitada a inicialização de produção do ponto eletrônico a partir de ${mesReferencia}. ` +
-        `Solicitante: ${sol.solicitadoPor.name}. Acesse Aprovações para decidir.`,
+        `Solicitante: ${sol.solicitadoPor.name}. Acesse Aprovações (cartão “Start do Sistema”) para decidir.`,
       await this.destResponsavelGerencia("gerti")
     );
 

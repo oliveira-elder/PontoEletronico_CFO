@@ -24,14 +24,12 @@ export interface SistemaConfig {
   raioMetros: number;
   modoDesktop: boolean;
   modoMobile: boolean;
-  modoHibrido: boolean;
   modoViagem: boolean;
   desktopCheckSubrede: boolean;
   desktopCheckGeo: boolean;
   mobileCheckSubrede: boolean;
   mobileCheckGeo: boolean;
   mobileExigirFoto: boolean;
-  hibridoExigirFoto: boolean;
   pontoHorarioMinimo?: string;
   pontoHorarioMaximo?: string;
   almocoPodeIniciarA?: string;

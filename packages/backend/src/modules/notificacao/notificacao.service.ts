@@ -15,7 +15,6 @@ import {
 import {
   categoriaSemIntervaloAlmoco,
   funcionarioSemRegistroPonto,
-  categoriaSemVisibilidadeBancoHoras,
   diaSemObrigacaoPonto
 } from "../../utils/categoria-jornada";
 import { ensureCategoriaHistorico } from "../../utils/categoria-historico";
@@ -137,10 +136,11 @@ export const EVENTOS_NOTIFICACAO = [
     id: "BANCO_HORAS_VENCIMENTO",
     titulo: "Banco de Horas — Alerta de Vencimento",
     descricao:
-      "Notifica o funcionário quando o saldo de banco de horas está próximo do vencimento, " +
-      "conforme a data de marco configurada no sistema.",
+      "Notifica o funcionário que tem saldo positivo no ciclo atual do banco de horas quando a " +
+      "próxima zeragem (data-marco configurada + tolerância do fechamento) cai nos próximos 31 dias. " +
+      "O saldo e a data são os do ciclo em curso, os mesmos da página Banco de Horas.",
     destinatario: "Funcionário",
-    gatilho: "Automático — mensal"
+    gatilho: "Automático — dia 1º de cada mês, 05:10 (Brasília)"
   },
   {
     id: "ASSINATURA_CONCLUIDA",
@@ -206,12 +206,13 @@ export const EVENTOS_NOTIFICACAO = [
   },
   {
     id: "FERIAS_RODADA_PENDENTE_RH",
-    titulo: "Aviso e Recibo do 2º/3º Período de Férias Pendentes",
+    titulo: "Aviso e Recibo de Férias Pendentes de Envio (por período)",
     descricao:
-      "Avisa o RH quando um período futuro de férias divididas entra na janela de envio do " +
-      "Aviso e do Recibo (prazo configurável em Configurações → Solicitações).",
+      "Lembra o RH de anexar o Aviso e o Recibo de cada período de férias, a partir da janela " +
+      "configurável em Configurações → Solicitações: semanal, diário nos últimos 4 dias do prazo " +
+      "e semanal depois de vencido, até anexar.",
     destinatario: "RH",
-    gatilho: "Automático — diariamente, quando faltam N dias para o início do período"
+    gatilho: "Automático — diariamente, enquanto faltar documento de um período"
   },
   {
     id: "FERIAS_RODADA_ASSINAR",
@@ -241,11 +242,20 @@ export const EVENTOS_NOTIFICACAO = [
     gatilho: "Automático — ao registrar entrada ou saída"
   },
   {
+    id: "FERIAS_REAGENDAR",
+    titulo: "Férias a Reagendar",
+    descricao:
+      "Avisa o funcionário e o RH quando um período de férias é cancelado e, semanalmente, enquanto " +
+      "houver dias sem nova data.",
+    destinatario: "Funcionário e RH",
+    gatilho: "Automático — no cancelamento e a cada 7 dias até o reagendamento"
+  },
+  {
     id: "FERIAS_RH",
-    titulo: "Férias Agendadas, Alteradas ou Canceladas pelo RH",
+    titulo: "Férias Programadas, Alteradas ou Canceladas pelo RH",
     descricao:
       "Informa o funcionário e o chefe quando o RH agenda, altera ou cancela férias " +
-      "(Auditoria → Funcionário → Férias), com os períodos e a justificativa do RH.",
+      "(Auditoria → Funcionários → Ver detalhes → Férias), com os períodos e a justificativa do RH.",
     destinatario: "Funcionário e Chefe",
     gatilho: "Automático — ao RH agendar, alterar ou cancelar férias"
   },
@@ -295,14 +305,15 @@ export const EVENTOS_NOTIFICACAO = [
       "Informa o funcionário e o chefe quando o RH abre uma solicitação (atestado, licença, " +
       "abono, day off, hora extra, envio de documento) em nome do funcionário.",
     destinatario: "Funcionário e Chefe",
-    gatilho: "Automático — ao RH criar a solicitação em Auditoria → Funcionário → Solicitações"
+    gatilho:
+      "Automático — ao RH criar a solicitação em Auditoria → Funcionários → Ver detalhes → Solicitações"
   },
   {
     id: "BANCO_HORAS_LIBERADO",
     titulo: "Tempo de Banco de Horas Liberado ou Revogado pelo RH",
     descricao:
       "Informa o funcionário e o chefe quando o RH libera (ou revoga) tempo do banco de horas " +
-      "para o funcionário usar como abono (Auditoria → Funcionário → Banco de Horas), com a " +
+      "para o funcionário usar como abono (Auditoria → Funcionários → Ver detalhes → Banco de Horas), com a " +
       "validade e a justificativa do RH.",
     destinatario: "Funcionário e Chefe",
     gatilho: "Automático — ao RH liberar ou revogar tempo do banco de horas"
@@ -363,18 +374,18 @@ export const EVENTOS_NOTIFICACAO = [
     id: "SUPER_ADMIN_CONCEDIDO",
     titulo: "Super Administrador Concedido",
     descricao:
-      "Notifica o gerente da GERTI, o responsável de RH e o usuário afetado quando " +
+      "Notifica o chefe da GERTI, o responsável de RH e o usuário afetado quando " +
       "um Super Administrador concede a permissão a outro usuário da GERTI.",
-    destinatario: "Gerente GERTI, Responsável RH e usuário",
+    destinatario: "Chefe GERTI, Responsável RH e usuário",
     gatilho: "Automático — ao conceder Super Admin"
   },
   {
     id: "SUPER_ADMIN_REVOGADO",
     titulo: "Super Administrador Revogado",
     descricao:
-      "Notifica o gerente da GERTI, o responsável de RH e o usuário afetado quando " +
+      "Notifica o chefe da GERTI, o responsável de RH e o usuário afetado quando " +
       "uma concessão de Super Administrador é revogada.",
-    destinatario: "Gerente GERTI, Responsável RH e usuário",
+    destinatario: "Chefe GERTI, Responsável RH e usuário",
     gatilho: "Automático — ao revogar Super Admin"
   },
   {
@@ -383,7 +394,7 @@ export const EVENTOS_NOTIFICACAO = [
     descricao:
       "Notifica o responsável da GERTI quando um Super Administrador solicita o Start " +
       "(go-live) do sistema para um mês de referência.",
-    destinatario: "Gerente GERTI",
+    destinatario: "Chefe GERTI",
     gatilho: "Automático — ao solicitar Start"
   },
   {
@@ -415,6 +426,7 @@ export const EVENTOS_NOTIFICACAO = [
 /** Eventos que devem nascer (e permanecer default) com e-mail + sistema ativos. */
 export const EVENTOS_NOTIFICACAO_CRITICOS = new Set([
   "FERIAS_RH",
+  "FERIAS_REAGENDAR",
   "FERIAS_DOCUMENTO_ASSINAR",
   "FERIAS_DOCUMENTO_VENCIDO",
   "SELO_ICP_VENCENDO",
@@ -927,7 +939,7 @@ export class NotificacaoService {
         `Saldo do banco de horas na data: ${saldo}. Os dias seguintes ficam neutros e o saldo fica ` +
         `congelado até a zeragem${info.proximaZeragem ? ` de ${fmtBr(info.proximaZeragem)}` : ""}.` +
         (info.saldoMinutos > 0
-          ? " Se houver saldo positivo, libere o tempo para abono em Auditoria → Funcionário → Banco de Horas."
+          ? " Se houver saldo positivo, libere o tempo para abono em Auditoria → Funcionários → Ver detalhes → Banco de Horas."
           : "")
       : `${nome} volta a registrar ponto a partir de ${fmtBr(info.dataMudanca)}. ` +
         `Saldo do banco de horas na data: ${saldo}.`;
@@ -1044,9 +1056,7 @@ export class NotificacaoService {
       );
     }
 
-    partes.push(
-      "\n\nAcesse Gestão de Funcionários para designar novo supervisor e/ou chefe substituto."
-    );
+    partes.push("\n\nAcesse Gestão para designar novo supervisor e/ou chefe substituto.");
 
     const titulo = `Ação urgente RH — ${nome} desativado com papel crítico`;
     const corpo = partes.join("");
@@ -1240,89 +1250,6 @@ export class NotificacaoService {
           (e) => this.logger.error(`Falha FERIAS_OBRIGATORIO sistema para func ${func.id}: ${e}`)
         );
       }
-    }
-  }
-
-  /* Roda no 1º de cada mês às 08:10 UTC — alerta banco de horas próximo do vencimento */
-  @Cron("10 8 1 * *")
-  async verificarBancoHorasVencimento() {
-    const eventoId = "BANCO_HORAS_VENCIMENTO";
-    const [emailAtivo, sistemaAtivo] = await Promise.all([
-      this.isEmailAtivoParaEvento(eventoId),
-      this.isSistemaAtivoParaEvento(eventoId)
-    ]);
-    if (!emailAtivo && !sistemaAtivo) return;
-
-    const cfg = await this.prisma.configuracaoSistema.findUnique({
-      where: { id: "singleton" },
-      select: { bancoHorasVigenciaDias: true }
-    });
-    const vigenciaDias = cfg?.bancoHorasVigenciaDias ?? 30;
-
-    const agora = new Date();
-    const limiteVencimento = new Date(agora);
-    limiteVencimento.setDate(limiteVencimento.getDate() + 7); // alerta 7 dias antes
-
-    // Busca assinaturas com saldo positivo cujo período vence em breve
-    const assinaturas = await this.prisma.assinaturaQuadro.findMany({
-      where: { bancoHorasSaldoTotalMinutos: { gt: 0 } },
-      select: {
-        bancoHorasSaldoTotalMinutos: true,
-        periodo: {
-          select: {
-            mes: true,
-            ano: true,
-            funcionario: {
-              select: {
-                id: true,
-                categoria: true,
-                user: { select: { externalId: true, email: true, emailReal: true } }
-              }
-            }
-          }
-        }
-      }
-    });
-
-    const notificados = new Set<string>();
-    for (const ass of assinaturas) {
-      const funcId = ass.periodo.funcionario.id;
-      if (notificados.has(funcId)) continue;
-
-      // Estagiário / Jovem Aprendiz não recebem alerta de banco de horas
-      if (categoriaSemVisibilidadeBancoHoras(ass.periodo.funcionario.categoria)) {
-        continue;
-      }
-
-      // Data de vencimento: último dia do mês do período + vigenciaDias
-      const fimPeriodo = new Date(ass.periodo.ano, ass.periodo.mes, 0); // último dia do mês
-      const dataVencimento = new Date(fimPeriodo);
-      dataVencimento.setDate(dataVencimento.getDate() + vigenciaDias);
-
-      if (dataVencimento > limiteVencimento) continue; // vence depois da janela de alerta
-
-      const user = ass.periodo.funcionario.user;
-      if (!user) continue;
-
-      const saldoH = Math.floor(ass.bancoHorasSaldoTotalMinutos / 60);
-      const saldoM = ass.bancoHorasSaldoTotalMinutos % 60;
-      const saldoStr = `${saldoH}h${saldoM > 0 ? `${saldoM}min` : ""}`;
-      const vencStr = dataVencimento.toLocaleDateString("pt-BR");
-      const titulo = `Banco de horas — saldo de ${saldoStr} vencendo em ${vencStr}`;
-      const corpo = `Seu saldo de banco de horas (${saldoStr}) vence em ${vencStr}. Utilize o saldo antes desta data.`;
-      const email = user.emailReal ?? user.email;
-
-      if (emailAtivo && email) {
-        await this.enviarEmailSistema(email, titulo, corpo, eventoId).catch((e) =>
-          this.logger.error(`Falha BANCO_HORAS_VENCIMENTO email para func ${funcId}: ${e}`)
-        );
-      }
-      if (sistemaAtivo && user.externalId) {
-        await this.criarNotificacaoParaUsuario(user.externalId, titulo, corpo, eventoId).catch(
-          (e) => this.logger.error(`Falha BANCO_HORAS_VENCIMENTO sistema para func ${funcId}: ${e}`)
-        );
-      }
-      notificados.add(funcId);
     }
   }
 

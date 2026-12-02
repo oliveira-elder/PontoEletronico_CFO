@@ -77,7 +77,7 @@ export class RequisicaoRhController {
   @Patch(":id/responder")
   responder(
     @Param("id") id: string,
-    @Body() body: { texto?: string; arquivoBase64?: string },
+    @Body() body: { texto?: string; arquivoBase64?: string; arquivoNome?: string },
     @Request() req: AuthRequest
   ) {
     return this.service.responder(id, req.user.sub, body);

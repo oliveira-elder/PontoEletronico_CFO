@@ -5,6 +5,7 @@ import { ToleranciaFechamentoGlobal } from "../../components/banco/ToleranciaFec
 import { GruposCidConfig } from "../../components/atestado/GruposCidConfig";
 import { TiposLicencaConfig } from "../../components/licenca/TiposLicencaConfig";
 import { MapModal } from "../../components/MapModal";
+import { Modal } from "../../components/Modal";
 import {
   SettingsIcon,
   BuildingIcon,
@@ -19,7 +20,8 @@ import {
   CalendarIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
-  XIcon
+  XIcon,
+  PencilIcon
 } from "../../components/icons";
 import { api } from "../../hooks/useApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -79,19 +81,21 @@ interface SistemaApi {
   raioMetros: number;
   modoDesktop: boolean;
   modoMobile: boolean;
-  modoHibrido: boolean;
   modoViagem: boolean;
   desktopCheckSubrede: boolean;
   desktopCheckGeo: boolean;
   mobileCheckSubrede: boolean;
   mobileCheckGeo: boolean;
   mobileExigirFoto: boolean;
-  hibridoExigirFoto: boolean;
   cicloCompletoEmCasaDesde?: string | null;
   cicloCompletoPresencialDesde?: string | null;
   intervaloLongoAcimaDeMin?: number;
   intervaloCurtoAcimaDeMin?: number;
   intervaloCurtoMinMin?: number;
+  lactanteMinutosDia?: number;
+  lactanteDuracaoPadrao?: number;
+  lactanteDuracaoUnidadePadrao?: string;
+  lactanteInicioPadrao?: string;
   // Períodos / jornada (retornados pelo backend com defaults)
   horaEntrada: string;
   horaSaida: string;
@@ -143,7 +147,6 @@ interface Config {
   // Modos
   modoDesktop: boolean;
   modoMobile: boolean;
-  modoHibrido: boolean;
   modoViagem: boolean;
   // Desktop
   desktopCheckSubrede: boolean;
@@ -153,7 +156,6 @@ interface Config {
   mobileCheckGeo: boolean;
   mobileExigirFoto: boolean;
   // Híbrido / Viagem
-  hibridoExigirFoto: boolean;
   /** Dias em casa só são OK com o ciclo completo de batidas, desde esta data (AAAA-MM-DD); null = desligado. */
   cicloCompletoEmCasaDesde: string | null;
   /** Ponto presencial: dia só OK com o ciclo que a lei exige para a jornada, desde esta data. */
@@ -465,6 +467,11 @@ interface ConfigPeriodos {
   intervaloLongoAcimaDeMin: number; // 360
   intervaloCurtoAcimaDeMin: number; // 240
   intervaloCurtoMinMin: number; // 15
+  /** Lactante (CLT art. 396): só o abatimento diário vale no cálculo; duração e início são sugestões. */
+  lactanteMinutosDia: number; // 60
+  lactanteDuracaoPadrao: number; // 6
+  lactanteDuracaoUnidadePadrao: string; // MESES | DIAS
+  lactanteInicioPadrao: string; // NASCIMENTO | MANUAL
   // Multiplicadores banco de horas fins de semana/feriados (%)
   bancoHorasSabadoPct: number;
   bancoHorasDomingoPct: number;
@@ -481,6 +488,25 @@ function fmtHorasCfg(min: number): string {
   const m = min % 60;
   return m ? `${h} h ${m} min` : `${h} h`;
 }
+
+const estiloRotuloLactante: React.CSSProperties = {
+  fontSize: 11,
+  fontWeight: 600,
+  letterSpacing: "0.06em",
+  textTransform: "uppercase",
+  color: "var(--ink-500)",
+  display: "block",
+  marginBottom: 5
+};
+const estiloCampoLactante: React.CSSProperties = {
+  width: "100%",
+  padding: "9px 11px",
+  borderRadius: "var(--radius-md)",
+  border: "1px solid rgba(122,30,38,0.14)",
+  fontSize: 14,
+  fontFamily: "var(--font-mono)",
+  boxSizing: "border-box"
+};
 
 function patchPeriodos(
   prev: ConfigPeriodos | null,
@@ -732,7 +758,7 @@ function TabNotificacoes({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   const { podeRh } = useAuth();
   const exigirFuncaoNotif = (recurso: string) => {
     if (podeRh(recurso)) return true;
-    alert("O seu perfil do RH não permite esta ação. Fale com o Gerente de RH.");
+    alert("O seu perfil do RH não permite esta ação. Fale com o Chefe de RH.");
     return false;
   };
   /* ── state: email config ── */
@@ -1642,7 +1668,7 @@ export function ConfiguracoesPage() {
   /** Perfil do RH: a ação está liberada? Se não, avisa e interrompe. */
   function exigirFuncao(recurso: string): boolean {
     if (podeRh(recurso)) return true;
-    alert("O seu perfil do RH não permite esta ação. Fale com o Gerente de RH.");
+    alert("O seu perfil do RH não permite esta ação. Fale com o Chefe de RH.");
     return false;
   }
   const [tab, setTab] = useState<Tab>("institucional");
@@ -1767,14 +1793,12 @@ export function ConfiguracoesPage() {
             raioMetros: sis.raioMetros,
             modoDesktop: sis.modoDesktop,
             modoMobile: sis.modoMobile,
-            modoHibrido: sis.modoHibrido,
             modoViagem: sis.modoViagem,
             desktopCheckSubrede: sis.desktopCheckSubrede,
             desktopCheckGeo: sis.desktopCheckGeo,
             mobileCheckSubrede: sis.mobileCheckSubrede,
             mobileCheckGeo: sis.mobileCheckGeo,
             mobileExigirFoto: sis.mobileExigirFoto,
-            hibridoExigirFoto: sis.hibridoExigirFoto,
             cicloCompletoEmCasaDesde: sis.cicloCompletoEmCasaDesde
               ? sis.cicloCompletoEmCasaDesde.slice(0, 10)
               : null,
@@ -1822,6 +1846,10 @@ export function ConfiguracoesPage() {
             intervaloLongoAcimaDeMin: sis.intervaloLongoAcimaDeMin ?? 360,
             intervaloCurtoAcimaDeMin: sis.intervaloCurtoAcimaDeMin ?? 240,
             intervaloCurtoMinMin: sis.intervaloCurtoMinMin ?? 15,
+            lactanteMinutosDia: sis.lactanteMinutosDia ?? 60,
+            lactanteDuracaoPadrao: sis.lactanteDuracaoPadrao ?? 6,
+            lactanteDuracaoUnidadePadrao: sis.lactanteDuracaoUnidadePadrao ?? "MESES",
+            lactanteInicioPadrao: sis.lactanteInicioPadrao ?? "NASCIMENTO",
             bancoHorasSabadoPct: sis.bancoHorasSabadoPct ?? 100,
             bancoHorasDomingoPct: sis.bancoHorasDomingoPct ?? 200,
             bancoHorasFeriadoPct: sis.bancoHorasFeriadoPct ?? 200,
@@ -1959,25 +1987,41 @@ export function ConfiguracoesPage() {
       return;
     if (!feriadoForm.data || !feriadoForm.nome.trim()) return;
     if (exigeCienciaAbono && !cienteAbono) return;
-    /* Abono do RH: sempre dia inteiro e sempre bloqueia o registro (o backend também força). */
+    /* Abono do RH: sempre bloqueia o registro (o backend também força); pode ser parcial (marco).
+       Feriado convencional é de dia inteiro (só mantém o marco de um feriado parcial antigo). */
     const ehAbono = feriadoForm.tipo === TIPO_ABONO;
     const marcoPayload =
-      feriadoForm.marcoHorario && !ehAbono
+      feriadoForm.marcoHorario && (ehAbono || !!editandoFeriado?.marcoHorario)
         ? { marcoHorario: feriadoForm.marcoHorario, marcoLado: feriadoForm.marcoLado }
         : { marcoHorario: null, marcoLado: null };
 
     if (editandoFeriado) {
-      const atualizado = await api.patch<FeriadoConfig>(
-        `/ponto/config/feriados/${editandoFeriado.id}`,
-        {
-          nome: feriadoForm.nome.trim(),
-          tipo: feriadoForm.tipo,
-          bloqueiaRegistro: ehAbono || feriadoForm.bloqueiaRegistro,
-          observacao: feriadoForm.observacao || undefined,
-          ...marcoPayload
-        }
+      let atualizado: FeriadoConfig;
+      try {
+        atualizado = await api.patch<FeriadoConfig>(
+          `/ponto/config/feriados/${editandoFeriado.id}`,
+          {
+            data: feriadoForm.data,
+            nome: feriadoForm.nome.trim(),
+            tipo: feriadoForm.tipo,
+            bloqueiaRegistro: ehAbono || feriadoForm.bloqueiaRegistro,
+            observacao: feriadoForm.observacao,
+            ...marcoPayload
+          }
+        );
+      } catch (e) {
+        alert((e as Error).message || "Não foi possível salvar.");
+        return;
+      }
+      setFeriados((prev) =>
+        prev
+          .map((f) => (f.id === editandoFeriado.id ? atualizado : f))
+          .sort((a, b) => (a.data < b.data ? -1 : 1))
       );
-      setFeriados((prev) => prev.map((f) => (f.id === editandoFeriado.id ? atualizado : f)));
+      /* Se a data mudou, o calendário acompanha. */
+      const d = new Date(`${feriadoForm.data}T00:00:00.000Z`);
+      setFeriadosAno(d.getUTCFullYear());
+      setFeriadosMes(d.getUTCMonth());
     } else {
       const novo = await api.post<FeriadoConfig>("/ponto/config/feriados", {
         data: feriadoForm.data,
@@ -2068,7 +2112,11 @@ export function ConfiguracoesPage() {
         : editandoFeriado && editandoFeriado.tipo !== TIPO_ABONO
           ? editandoFeriado.tipo
           : "MANUAL",
-      ...(abono ? { bloqueiaRegistro: true, marcoHorario: "" } : {})
+      ...(abono
+        ? { bloqueiaRegistro: true }
+        : editandoFeriado?.marcoHorario
+          ? {}
+          : { marcoHorario: "" })
     }));
   }
 
@@ -2129,7 +2177,7 @@ export function ConfiguracoesPage() {
     const pPer = podeRh("configuracoes.periodos.salvar");
     const pSol = podeRh("configuracoes.solicitacoes.salvar");
     if (!pInst && !pReg && !pPer && !pSol) {
-      alert("O seu perfil do RH não permite salvar configurações. Fale com o Gerente de RH.");
+      alert("O seu perfil do RH não permite salvar configurações. Fale com o Chefe de RH.");
       return;
     }
     const tudo: Record<string, unknown> = {
@@ -2151,14 +2199,12 @@ export function ConfiguracoesPage() {
       // Modos
       modoDesktop: config.modoDesktop,
       modoMobile: config.modoMobile,
-      modoHibrido: config.modoHibrido,
       modoViagem: config.modoViagem,
       desktopCheckSubrede: config.desktopCheckSubrede,
       desktopCheckGeo: config.desktopCheckGeo,
       mobileCheckSubrede: config.mobileCheckSubrede,
       mobileCheckGeo: config.mobileCheckGeo,
       mobileExigirFoto: config.mobileExigirFoto,
-      hibridoExigirFoto: config.hibridoExigirFoto,
       cicloCompletoEmCasaDesde: config.cicloCompletoEmCasaDesde ?? null,
       cicloCompletoPresencialDesde: config.cicloCompletoPresencialDesde ?? null,
       // Períodos
@@ -2188,7 +2234,11 @@ export function ConfiguracoesPage() {
       interjornadaMin: periodos.interjornadaMin,
       intervaloLongoAcimaDeMin: periodos.intervaloLongoAcimaDeMin,
       intervaloCurtoAcimaDeMin: periodos.intervaloCurtoAcimaDeMin,
-      intervaloCurtoMinMin: periodos.intervaloCurtoMinMin
+      intervaloCurtoMinMin: periodos.intervaloCurtoMinMin,
+      lactanteMinutosDia: periodos.lactanteMinutosDia,
+      lactanteDuracaoPadrao: periodos.lactanteDuracaoPadrao,
+      lactanteDuracaoUnidadePadrao: periodos.lactanteDuracaoUnidadePadrao,
+      lactanteInicioPadrao: periodos.lactanteInicioPadrao
     };
     const payload = Object.fromEntries(
       Object.entries(tudo).filter(([campo]) => {
@@ -3240,49 +3290,6 @@ export function ConfiguracoesPage() {
                     <strong>Critérios de validação:</strong> Geolocalização dentro do raio{" "}
                     {config.mobileCheckSubrede && "+ Wi-Fi/Subrede"}{" "}
                     {config.mobileExigirFoto && "+ Fotografia biométrica"}.
-                  </div>
-                </>
-              )}
-            </Secao>
-
-            {/* Híbrido */}
-            <Secao titulo="Híbrido (Home Office)" icon={<SettingsIcon size={18} />}>
-              <Toggle
-                value={config.modoHibrido}
-                onChange={(v) => upd("modoHibrido", v)}
-                label="Habilitar modo híbrido"
-                desc="Funcionários em regime híbrido registram o ponto de casa pelo celular"
-              />
-              {config.modoHibrido && (
-                <>
-                  <Toggle
-                    value={config.hibridoExigirFoto}
-                    onChange={(v) => upd("hibridoExigirFoto", v)}
-                    label="Exigir fotografia"
-                    desc="Fotografia obrigatória para registro no modo híbrido"
-                  />
-                  <div
-                    style={{
-                      marginTop: 10,
-                      padding: "10px 12px",
-                      background: "rgba(247,196,55,0.10)",
-                      borderRadius: "var(--radius-md)",
-                      fontSize: 12.5,
-                      color: "#8a6a00",
-                      lineHeight: 1.6
-                    }}
-                  >
-                    Cada funcionário deve ter o <strong>endereço residencial configurado</strong>{" "}
-                    (Gestão → Funcionários). O registro é validado pela geolocalização do endereço
-                    de cada um. Exclusivo por celular.
-                  </div>
-                  <div style={{ marginTop: 10 }}>
-                    <a
-                      href="/ponto/gestao"
-                      style={{ fontSize: 13, color: "var(--burgundy-600)", fontWeight: 500 }}
-                    >
-                      → Gerenciar endereços residenciais dos funcionários
-                    </a>
                   </div>
                 </>
               )}
@@ -6104,6 +6111,98 @@ export function ConfiguracoesPage() {
               </div>
             </Secao>
 
+            {/* ── Lactante (CLT art. 396) ── */}
+            <Secao titulo="Lactante (Art. 396, CLT)" icon={<CalendarIcon size={18} />}>
+              <p
+                style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 14, lineHeight: 1.6 }}
+              >
+                A lei garante à mulher que amamenta 2 descansos de meia hora por jornada, mas não
+                fixa início nem duração: defina conforme a política do órgão. O benefício é ligado
+                por funcionária (Gestão → editar funcionário, apenas sexo feminino), com início e
+                duração informados no cadastro. Aqui ficam o abatimento diário, que vale no cálculo,
+                e os valores sugeridos ao preencher o cadastro.
+              </p>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                  gap: 14,
+                  marginBottom: 12
+                }}
+              >
+                {(
+                  [
+                    ["lactanteMinutosDia", "Abatimento diário (min)", 0, 240],
+                    ["lactanteDuracaoPadrao", "Duração sugerida", 1, 3650]
+                  ] as const
+                ).map(([campo, rotulo, min, max]) => (
+                  <div key={campo}>
+                    <label style={estiloRotuloLactante}>{rotulo}</label>
+                    <input
+                      type="number"
+                      min={min}
+                      max={max}
+                      step={1}
+                      value={periodos[campo]}
+                      onChange={(e) =>
+                        setPeriodos((p) =>
+                          patchPeriodos(p, {
+                            [campo]: Math.min(max, Math.max(min, Math.round(+e.target.value || 0)))
+                          })
+                        )
+                      }
+                      style={estiloCampoLactante}
+                    />
+                  </div>
+                ))}
+                <div>
+                  <label style={estiloRotuloLactante}>Unidade da duração sugerida</label>
+                  <select
+                    value={periodos.lactanteDuracaoUnidadePadrao}
+                    onChange={(e) =>
+                      setPeriodos((p) =>
+                        patchPeriodos(p, { lactanteDuracaoUnidadePadrao: e.target.value })
+                      )
+                    }
+                    style={estiloCampoLactante}
+                  >
+                    <option value="MESES">Meses</option>
+                    <option value="DIAS">Dias</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={estiloRotuloLactante}>Início sugerido</label>
+                  <select
+                    value={periodos.lactanteInicioPadrao}
+                    onChange={(e) =>
+                      setPeriodos((p) => patchPeriodos(p, { lactanteInicioPadrao: e.target.value }))
+                    }
+                    style={estiloCampoLactante}
+                  >
+                    <option value="NASCIMENTO">Data de nascimento do filho</option>
+                    <option value="MANUAL">Informar manualmente</option>
+                  </select>
+                </div>
+              </div>
+              <div
+                style={{
+                  background: "var(--cream-50)",
+                  borderRadius: "var(--radius-md)",
+                  padding: "10px 14px",
+                  fontSize: 12.5,
+                  color: "var(--ink-700)",
+                  lineHeight: 1.6
+                }}
+              >
+                📌 A lactante tem a jornada do dia reduzida em{" "}
+                <strong>{periodos.lactanteMinutosDia} min</strong> (2 descansos de{" "}
+                {Math.round(periodos.lactanteMinutosDia / 2)} min). O benefício só perdoa tempo que
+                faltou (almoço mais longo, saída antecipada, pausas): trabalhar a jornada cheia sem
+                pausa não gera hora extra. Duração e início sugeridos não alteram quem já tem o
+                benefício cadastrado.
+              </div>
+            </Secao>
+
             {/* ── Modo Híbrido ── */}
             <Secao titulo="Parâmetros do Modo Híbrido" icon={<UsersIcon size={18} />}>
               <p
@@ -7278,8 +7377,10 @@ export function ConfiguracoesPage() {
                                   >
                                     <span
                                       style={{
-                                        fontSize: 13,
-                                        fontWeight: feriado || ehHoje ? 700 : 400,
+                                        /* Dia com configuração (colorido) ou hoje: número maior para leitura. */
+                                        fontSize: feriado || ehHoje ? 22 : 13,
+                                        lineHeight: 1.1,
+                                        fontWeight: feriado || ehHoje ? 800 : 400,
                                         color: feriado
                                           ? isBloq
                                             ? "#fff"
@@ -7294,8 +7395,8 @@ export function ConfiguracoesPage() {
                                     {feriado && (
                                       <span
                                         style={{
-                                          fontSize: 7,
-                                          marginTop: 1,
+                                          fontSize: 10,
+                                          marginTop: 2,
                                           color: isBloq ? "rgba(255,255,255,0.85)" : cor
                                         }}
                                       >
@@ -7443,6 +7544,22 @@ export function ConfiguracoesPage() {
                               {f.bloqueiaRegistro ? "Bloqueado" : "Liberado"}
                             </button>
                             <button
+                              onClick={() => abrirModalDia(d.getUTCDate(), f)}
+                              title="Editar"
+                              aria-label={`Editar ${f.nome}`}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                cursor: "pointer",
+                                color: "var(--burgundy-600)",
+                                padding: 4,
+                                display: "flex",
+                                alignItems: "center"
+                              }}
+                            >
+                              <PencilIcon size={14} />
+                            </button>
+                            <button
                               onClick={() => deletarFeriado(f.id)}
                               title="Remover feriado"
                               style={{
@@ -7467,186 +7584,368 @@ export function ConfiguracoesPage() {
             );
           })()}
 
-        {/* Modal: adicionar / editar feriado */}
+        {/* Modal: adicionar / editar feriado (padrão Modal do sistema) */}
         {feriadoModal && (
-          <div
-            style={{
-              position: "fixed",
-              inset: 0,
-              background: "rgba(0,0,0,0.45)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              zIndex: 9000,
-              padding: 16
-            }}
-            onClick={() => {
-              setFeriadoModal(false);
-              setEditandoFeriado(null);
-            }}
-          >
-            <div
-              style={{
-                background: "#fff",
-                borderRadius: "var(--radius-lg)",
-                padding: 24,
-                width: "100%",
-                maxWidth: 460,
-                maxHeight: "92dvh",
-                overflowY: "auto",
-                boxShadow: "0 8px 40px rgba(0,0,0,0.18)",
-                borderTop: `4px solid ${ehAbonoForm ? ABONO_COR : "var(--burgundy-600)"}`
-              }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* Cabeçalho */}
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginBottom: 6
-                }}
-              >
-                <h3
-                  style={{
-                    fontFamily: "var(--font-display)",
-                    fontStyle: "italic",
-                    fontSize: 18,
-                    color: ehAbonoForm ? ABONO_COR : "var(--burgundy-600)",
-                    fontWeight: 400
-                  }}
-                >
-                  {ehAbonoForm
-                    ? editandoFeriado
-                      ? "Editar abono do RH (não é feriado)"
-                      : "Abonar dia (não é feriado)"
-                    : editandoFeriado
-                      ? "Editar Feriado"
-                      : "Adicionar Feriado"}
-                </h3>
-                <button
-                  onClick={() => {
-                    setFeriadoModal(false);
-                    setEditandoFeriado(null);
-                  }}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    cursor: "pointer",
-                    color: "var(--ink-400)"
-                  }}
-                >
-                  <XIcon size={18} />
-                </button>
-              </div>
-              {/* Data selecionada */}
-              {feriadoForm.data && (
-                <p style={{ fontSize: 12.5, color: "var(--ink-500)", marginBottom: 18 }}>
-                  {new Date(`${feriadoForm.data}T12:00:00`).toLocaleDateString("pt-BR", {
+          <Modal
+            eyebrow={ehAbonoForm ? "Feriados · Abono do RH" : "Feriados"}
+            title={
+              ehAbonoForm
+                ? editandoFeriado
+                  ? "Editar abono do RH (não é feriado)"
+                  : "Abonar dia (não é feriado)"
+                : editandoFeriado
+                  ? "Editar feriado"
+                  : "Adicionar feriado"
+            }
+            subtitle={
+              feriadoForm.data
+                ? new Date(`${feriadoForm.data}T12:00:00`).toLocaleDateString("pt-BR", {
                     weekday: "long",
                     day: "2-digit",
                     month: "long",
                     year: "numeric"
+                  })
+                : undefined
+            }
+            onClose={() => {
+              setFeriadoModal(false);
+              setEditandoFeriado(null);
+            }}
+            maxWidth={480}
+            maxHeight="min(92vh, 820px)"
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              {/* Chave de modalidade: feriado convencional × abono do RH */}
+              <div>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.05em",
+                    color: "var(--ink-500)",
+                    display: "block",
+                    marginBottom: 5
+                  }}
+                >
+                  Modalidade
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Modalidade"
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: 6,
+                    padding: 4,
+                    borderRadius: "var(--radius-md)",
+                    background: "var(--cream-50)",
+                    border: "1px solid rgba(122,30,38,0.12)"
+                  }}
+                >
+                  {(
+                    [
+                      [false, "🗓 Feriado convencional", "var(--burgundy-600)"],
+                      [true, "✋ Abono do RH — não é feriado", ABONO_COR]
+                    ] as const
+                  ).map(([abono, texto, cor]) => {
+                    const ativo = ehAbonoForm === abono;
+                    return (
+                      <button
+                        key={String(abono)}
+                        type="button"
+                        role="radio"
+                        aria-checked={ativo}
+                        onClick={() => escolherModalidade(abono)}
+                        style={{
+                          padding: "8px 6px",
+                          borderRadius: "var(--radius-md)",
+                          border: `1.5px solid ${ativo ? cor : "transparent"}`,
+                          background: ativo ? "#fff" : "transparent",
+                          color: ativo ? cor : "var(--ink-500)",
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          cursor: "pointer",
+                          boxShadow: ativo ? "0 1px 4px rgba(0,0,0,0.08)" : "none",
+                          lineHeight: 1.3
+                        }}
+                      >
+                        {texto}
+                      </button>
+                    );
                   })}
-                </p>
+                </div>
+              </div>
+
+              {ehAbonoForm && (
+                <div
+                  role="note"
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "var(--radius-md)",
+                    background: `${ABONO_COR}12`,
+                    border: `1px solid ${ABONO_COR}55`,
+                    color: "var(--ink-700)",
+                    fontSize: 12.5,
+                    lineHeight: 1.55
+                  }}
+                >
+                  Você está configurando um <strong>abono do RH</strong>, e não um feriado
+                  convencional. Para <strong>todos os funcionários</strong>: o dia fica{" "}
+                  <strong>neutro no banco de horas</strong> (sem horas positivas ou negativas), o{" "}
+                  <strong>registro de ponto fica bloqueado</strong> e o{" "}
+                  <strong>nome abaixo aparece como status</strong> em todos os históricos. Com o{" "}
+                  <strong>abono parcial</strong>, só o período abonado fica neutro e bloqueado; o
+                  restante do dia segue a jornada normal, reduzida proporcionalmente.
+                  {dataAbonoPassada && (
+                    <>
+                      <br />
+                      <strong style={{ color: "#b45309" }}>
+                        Esta data já passou: o banco de horas já apurado de todos os funcionários
+                        será recalculado.
+                      </strong>
+                    </>
+                  )}
+                </div>
               )}
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                {/* Chave de modalidade: feriado convencional × abono do RH */}
-                <div>
-                  <span
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
-                      color: "var(--ink-500)",
-                      display: "block",
-                      marginBottom: 5
-                    }}
-                  >
-                    Modalidade
-                  </span>
+              {ehAbonoForm && (
+                <>
+                  {/* Abono parcial: libera só o período antes/após um horário */}
                   <div
-                    role="radiogroup"
-                    aria-label="Modalidade"
                     style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr",
-                      gap: 6,
-                      padding: 4,
+                      border: "1px solid rgba(122,30,38,0.14)",
                       borderRadius: "var(--radius-md)",
-                      background: "var(--cream-50)",
-                      border: "1px solid rgba(122,30,38,0.12)"
+                      padding: "12px 14px"
                     }}
                   >
-                    {(
-                      [
-                        [false, "🗓 Feriado convencional", "var(--burgundy-600)"],
-                        [true, "✋ Abono do RH — não é feriado", ABONO_COR]
-                      ] as const
-                    ).map(([abono, texto, cor]) => {
-                      const ativo = ehAbonoForm === abono;
-                      return (
-                        <button
-                          key={String(abono)}
-                          type="button"
-                          role="radio"
-                          aria-checked={ativo}
-                          onClick={() => escolherModalidade(abono)}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        marginBottom: feriadoForm.marcoHorario ? 12 : 0
+                      }}
+                    >
+                      <div>
+                        <p
                           style={{
-                            padding: "8px 6px",
-                            borderRadius: "var(--radius-md)",
-                            border: `1.5px solid ${ativo ? cor : "transparent"}`,
-                            background: ativo ? "#fff" : "transparent",
-                            color: ativo ? cor : "var(--ink-500)",
-                            fontSize: 12.5,
-                            fontWeight: 700,
-                            cursor: "pointer",
-                            boxShadow: ativo ? "0 1px 4px rgba(0,0,0,0.08)" : "none",
-                            lineHeight: 1.3
+                            fontSize: 13.5,
+                            fontWeight: 600,
+                            color: "var(--ink-700)",
+                            margin: 0
                           }}
                         >
-                          {texto}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                          Abono parcial
+                        </p>
+                        <p
+                          style={{
+                            fontSize: 11.5,
+                            color: "var(--ink-500)",
+                            margin: "2px 0 0",
+                            lineHeight: 1.4
+                          }}
+                        >
+                          Abona apenas o período antes ou após um horário (a jornada do dia é
+                          reduzida)
+                        </p>
+                      </div>
+                      <button
+                        onClick={() =>
+                          setFeriadoForm((f) => ({
+                            ...f,
+                            marcoHorario: f.marcoHorario ? "" : "12:00"
+                          }))
+                        }
+                        style={{
+                          width: 44,
+                          height: 24,
+                          borderRadius: 12,
+                          border: "none",
+                          cursor: "pointer",
+                          flexShrink: 0,
+                          background: feriadoForm.marcoHorario
+                            ? "var(--brand-600, #7a1e26)"
+                            : "#9ca3af",
+                          position: "relative",
+                          transition: "background 200ms"
+                        }}
+                      >
+                        <span
+                          style={{
+                            position: "absolute",
+                            top: 3,
+                            left: feriadoForm.marcoHorario ? 22 : 3,
+                            width: 18,
+                            height: 18,
+                            borderRadius: "50%",
+                            background: "#fff",
+                            transition: "left 200ms",
+                            display: "block"
+                          }}
+                        />
+                      </button>
+                    </div>
 
-                {ehAbonoForm && (
-                  <div
-                    role="note"
-                    style={{
-                      padding: "10px 12px",
-                      borderRadius: "var(--radius-md)",
-                      background: `${ABONO_COR}12`,
-                      border: `1px solid ${ABONO_COR}55`,
-                      color: "var(--ink-700)",
-                      fontSize: 12.5,
-                      lineHeight: 1.55
-                    }}
-                  >
-                    Você está configurando um <strong>abono do RH</strong>, e não um feriado
-                    convencional. Para <strong>todos os funcionários</strong>: o dia fica{" "}
-                    <strong>neutro no banco de horas</strong> (sem horas positivas ou negativas), o{" "}
-                    <strong>registro de ponto fica bloqueado</strong> e o{" "}
-                    <strong>nome abaixo aparece como status</strong> em todos os históricos.
-                    {dataAbonoPassada && (
-                      <>
-                        <br />
-                        <strong style={{ color: "#b45309" }}>
-                          Esta data já passou: o banco de horas já apurado de todos os funcionários
-                          será recalculado.
-                        </strong>
-                      </>
+                    {feriadoForm.marcoHorario && (
+                      <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
+                        <div style={{ flex: 1 }}>
+                          <label
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 600,
+                              textTransform: "uppercase",
+                              letterSpacing: "0.05em",
+                              color: "var(--ink-500)",
+                              display: "block",
+                              marginBottom: 4
+                            }}
+                          >
+                            Horário marco
+                          </label>
+                          <input
+                            type="time"
+                            value={feriadoForm.marcoHorario}
+                            onChange={(e) =>
+                              setFeriadoForm((f) => ({ ...f, marcoHorario: e.target.value }))
+                            }
+                            style={{
+                              width: "100%",
+                              padding: "8px 10px",
+                              border: "1px solid rgba(122,30,38,0.14)",
+                              borderRadius: "var(--radius-md)",
+                              fontSize: 13.5,
+                              boxSizing: "border-box" as const
+                            }}
+                          />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <label
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 600,
+                              textTransform: "uppercase",
+                              letterSpacing: "0.05em",
+                              color: "var(--ink-500)",
+                              display: "block",
+                              marginBottom: 4
+                            }}
+                          >
+                            Período abonado
+                          </label>
+                          <select
+                            value={feriadoForm.marcoLado}
+                            onChange={(e) =>
+                              setFeriadoForm((f) => ({
+                                ...f,
+                                marcoLado: e.target.value as "ANTES" | "DEPOIS"
+                              }))
+                            }
+                            style={{
+                              width: "100%",
+                              padding: "8px 10px",
+                              border: "1px solid rgba(122,30,38,0.14)",
+                              borderRadius: "var(--radius-md)",
+                              fontSize: 13.5,
+                              background: "#fff",
+                              boxSizing: "border-box" as const
+                            }}
+                          >
+                            <option value="DEPOIS">Após {feriadoForm.marcoHorario || "—"}</option>
+                            <option value="ANTES">
+                              Antes de {feriadoForm.marcoHorario || "—"}
+                            </option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+
+                    {feriadoForm.marcoHorario && (
+                      <p
+                        style={{
+                          fontSize: 11.5,
+                          color: "var(--ink-500)",
+                          marginTop: 8,
+                          marginBottom: 0,
+                          lineHeight: 1.5
+                        }}
+                      >
+                        {feriadoForm.marcoLado === "DEPOIS"
+                          ? `Abono a partir das ${feriadoForm.marcoHorario} — a jornada obrigatória é reduzida proporcionalmente (período da manhã conta normalmente).`
+                          : `Abono até as ${feriadoForm.marcoHorario} — a jornada obrigatória é reduzida proporcionalmente (período da tarde conta normalmente).`}
+                      </p>
                     )}
                   </div>
-                )}
+                </>
+              )}
 
-                {/* Data — só aparece no modo criar */}
-                {!editandoFeriado && (
+              {/* Data — na edição permite mover a configuração para outro dia */}
+              <div>
+                <label
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.05em",
+                    color: "var(--ink-500)",
+                    display: "block",
+                    marginBottom: 5
+                  }}
+                >
+                  Data
+                </label>
+                <input
+                  type="date"
+                  value={feriadoForm.data}
+                  onChange={(e) => setFeriadoForm((f) => ({ ...f, data: e.target.value }))}
+                  style={{
+                    width: "100%",
+                    padding: "8px 10px",
+                    border: "1px solid rgba(122,30,38,0.14)",
+                    borderRadius: "var(--radius-md)",
+                    fontSize: 13.5,
+                    boxSizing: "border-box" as const
+                  }}
+                />
+              </div>
+
+              {/* Nome */}
+              <div>
+                <label
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.05em",
+                    color: "var(--ink-500)",
+                    display: "block",
+                    marginBottom: 5
+                  }}
+                >
+                  {ehAbonoForm ? "Nome exibido no status *" : "Nome *"}
+                </label>
+                <input
+                  type="text"
+                  value={feriadoForm.nome}
+                  onChange={(e) => setFeriadoForm((f) => ({ ...f, nome: e.target.value }))}
+                  placeholder={
+                    ehAbonoForm ? "Ex: Recesso — Portaria nº 12/2026" : "Ex: Aniversário da cidade"
+                  }
+                  autoFocus
+                  style={{
+                    width: "100%",
+                    padding: "8px 10px",
+                    border: "1px solid rgba(122,30,38,0.14)",
+                    borderRadius: "var(--radius-md)",
+                    fontSize: 13.5,
+                    boxSizing: "border-box" as const
+                  }}
+                />
+              </div>
+
+              {!ehAbonoForm && (
+                <>
+                  {/* Tipo */}
                   <div>
                     <label
                       style={{
@@ -7659,487 +7958,273 @@ export function ConfiguracoesPage() {
                         marginBottom: 5
                       }}
                     >
-                      Data
+                      Tipo
                     </label>
-                    <input
-                      type="date"
-                      value={feriadoForm.data}
-                      onChange={(e) => setFeriadoForm((f) => ({ ...f, data: e.target.value }))}
+                    <select
+                      value={feriadoForm.tipo}
+                      onChange={(e) => setFeriadoForm((f) => ({ ...f, tipo: e.target.value }))}
                       style={{
                         width: "100%",
                         padding: "8px 10px",
                         border: "1px solid rgba(122,30,38,0.14)",
                         borderRadius: "var(--radius-md)",
                         fontSize: 13.5,
+                        background: "#fff",
                         boxSizing: "border-box" as const
                       }}
-                    />
+                    >
+                      <option value="NACIONAL">Nacional</option>
+                      <option value="DISTRITAL">Distrital (DF)</option>
+                      <option value="FACULTATIVO">Facultativo</option>
+                      <option value="MANUAL">Manual</option>
+                    </select>
                   </div>
-                )}
 
-                {/* Nome */}
-                <div>
-                  <label
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
-                      color: "var(--ink-500)",
-                      display: "block",
-                      marginBottom: 5
-                    }}
-                  >
-                    {ehAbonoForm ? "Nome exibido no status *" : "Nome *"}
-                  </label>
-                  <input
-                    type="text"
-                    value={feriadoForm.nome}
-                    onChange={(e) => setFeriadoForm((f) => ({ ...f, nome: e.target.value }))}
-                    placeholder={
-                      ehAbonoForm
-                        ? "Ex: Recesso — Portaria nº 12/2026"
-                        : "Ex: Aniversário da cidade"
-                    }
-                    autoFocus
-                    style={{
-                      width: "100%",
-                      padding: "8px 10px",
-                      border: "1px solid rgba(122,30,38,0.14)",
-                      borderRadius: "var(--radius-md)",
-                      fontSize: 13.5,
-                      boxSizing: "border-box" as const
-                    }}
-                  />
-                </div>
-
-                {!ehAbonoForm && (
-                  <>
-                    {/* Tipo */}
-                    <div>
-                      <label
-                        style={{
-                          fontSize: 11,
-                          fontWeight: 600,
-                          textTransform: "uppercase",
-                          letterSpacing: "0.05em",
-                          color: "var(--ink-500)",
-                          display: "block",
-                          marginBottom: 5
-                        }}
-                      >
-                        Tipo
-                      </label>
-                      <select
-                        value={feriadoForm.tipo}
-                        onChange={(e) => setFeriadoForm((f) => ({ ...f, tipo: e.target.value }))}
-                        style={{
-                          width: "100%",
-                          padding: "8px 10px",
-                          border: "1px solid rgba(122,30,38,0.14)",
-                          borderRadius: "var(--radius-md)",
-                          fontSize: 13.5,
-                          background: "#fff",
-                          boxSizing: "border-box" as const
-                        }}
-                      >
-                        <option value="NACIONAL">Nacional</option>
-                        <option value="DISTRITAL">Distrital (DF)</option>
-                        <option value="FACULTATIVO">Facultativo</option>
-                        <option value="MANUAL">Manual</option>
-                      </select>
-                    </div>
-
-                    {/* Marco de Horário (feriado parcial) */}
+                  {!!editandoFeriado?.marcoHorario && (
                     <div
+                      role="note"
                       style={{
-                        border: "1px solid rgba(122,30,38,0.14)",
+                        padding: "10px 12px",
                         borderRadius: "var(--radius-md)",
-                        padding: "12px 14px"
+                        background: "rgba(247,196,55,0.10)",
+                        border: "1px solid rgba(247,196,55,0.35)",
+                        color: "#8a6a00",
+                        fontSize: 12.5,
+                        lineHeight: 1.5
                       }}
                     >
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          marginBottom: feriadoForm.marcoHorario ? 12 : 0
-                        }}
-                      >
-                        <div>
-                          <p
-                            style={{
-                              fontSize: 13.5,
-                              fontWeight: 600,
-                              color: "var(--ink-700)",
-                              margin: 0
-                            }}
-                          >
-                            Feriado parcial
-                          </p>
-                          <p
-                            style={{
-                              fontSize: 11.5,
-                              color: "var(--ink-500)",
-                              margin: "2px 0 0",
-                              lineHeight: 1.4
-                            }}
-                          >
-                            Libera apenas o período antes ou após um horário
-                          </p>
-                        </div>
-                        <button
-                          onClick={() =>
-                            setFeriadoForm((f) => ({
-                              ...f,
-                              marcoHorario: f.marcoHorario ? "" : "12:00"
-                            }))
-                          }
+                      Este feriado é <strong>parcial</strong> (
+                      {feriadoForm.marcoLado === "ANTES" ? "até" : "após"}{" "}
+                      {feriadoForm.marcoHorario}) e foi criado antes da mudança. Para dias parciais
+                      use a modalidade <strong>Abono do RH</strong> (abono parcial); ao trocar a
+                      modalidade este horário é mantido.
+                    </div>
+                  )}
+
+                  {/* Bloqueio de registro */}
+                  <div
+                    style={{
+                      background: feriadoForm.bloqueiaRegistro
+                        ? "rgba(185,28,28,0.05)"
+                        : "rgba(21,128,61,0.05)",
+                      border: `1px solid ${feriadoForm.bloqueiaRegistro ? "rgba(185,28,28,0.18)" : "rgba(21,128,61,0.18)"}`,
+                      borderRadius: "var(--radius-md)",
+                      padding: "12px 14px"
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12
+                      }}
+                    >
+                      <div>
+                        <p
                           style={{
-                            width: 44,
-                            height: 24,
-                            borderRadius: 12,
-                            border: "none",
-                            cursor: "pointer",
-                            flexShrink: 0,
-                            background: feriadoForm.marcoHorario
-                              ? "var(--brand-600, #7a1e26)"
-                              : "#9ca3af",
-                            position: "relative",
-                            transition: "background 200ms"
+                            fontSize: 13.5,
+                            fontWeight: 600,
+                            color: feriadoForm.bloqueiaRegistro ? "#b91c1c" : "#15803d",
+                            margin: 0
                           }}
                         >
-                          <span
-                            style={{
-                              position: "absolute",
-                              top: 3,
-                              left: feriadoForm.marcoHorario ? 22 : 3,
-                              width: 18,
-                              height: 18,
-                              borderRadius: "50%",
-                              background: "#fff",
-                              transition: "left 200ms",
-                              display: "block"
-                            }}
-                          />
-                        </button>
-                      </div>
-
-                      {feriadoForm.marcoHorario && (
-                        <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
-                          <div style={{ flex: 1 }}>
-                            <label
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 600,
-                                textTransform: "uppercase",
-                                letterSpacing: "0.05em",
-                                color: "var(--ink-500)",
-                                display: "block",
-                                marginBottom: 4
-                              }}
-                            >
-                              Horário marco
-                            </label>
-                            <input
-                              type="time"
-                              value={feriadoForm.marcoHorario}
-                              onChange={(e) =>
-                                setFeriadoForm((f) => ({ ...f, marcoHorario: e.target.value }))
-                              }
-                              style={{
-                                width: "100%",
-                                padding: "8px 10px",
-                                border: "1px solid rgba(122,30,38,0.14)",
-                                borderRadius: "var(--radius-md)",
-                                fontSize: 13.5,
-                                boxSizing: "border-box" as const
-                              }}
-                            />
-                          </div>
-                          <div style={{ flex: 1 }}>
-                            <label
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 600,
-                                textTransform: "uppercase",
-                                letterSpacing: "0.05em",
-                                color: "var(--ink-500)",
-                                display: "block",
-                                marginBottom: 4
-                              }}
-                            >
-                              Período feriado
-                            </label>
-                            <select
-                              value={feriadoForm.marcoLado}
-                              onChange={(e) =>
-                                setFeriadoForm((f) => ({
-                                  ...f,
-                                  marcoLado: e.target.value as "ANTES" | "DEPOIS"
-                                }))
-                              }
-                              style={{
-                                width: "100%",
-                                padding: "8px 10px",
-                                border: "1px solid rgba(122,30,38,0.14)",
-                                borderRadius: "var(--radius-md)",
-                                fontSize: 13.5,
-                                background: "#fff",
-                                boxSizing: "border-box" as const
-                              }}
-                            >
-                              <option value="DEPOIS">Após {feriadoForm.marcoHorario || "—"}</option>
-                              <option value="ANTES">
-                                Antes de {feriadoForm.marcoHorario || "—"}
-                              </option>
-                            </select>
-                          </div>
-                        </div>
-                      )}
-
-                      {feriadoForm.marcoHorario && (
+                          {feriadoForm.bloqueiaRegistro
+                            ? "🔒 Registro bloqueado"
+                            : "🔓 Registro liberado"}
+                        </p>
                         <p
                           style={{
                             fontSize: 11.5,
                             color: "var(--ink-500)",
-                            marginTop: 8,
-                            marginBottom: 0,
-                            lineHeight: 1.5
+                            margin: "3px 0 0",
+                            lineHeight: 1.4
                           }}
                         >
-                          {feriadoForm.marcoLado === "DEPOIS"
-                            ? `Feriado a partir das ${feriadoForm.marcoHorario} — a jornada obrigatória é reduzida proporcionalmente (período da manhã conta normalmente).`
-                            : `Feriado até as ${feriadoForm.marcoHorario} — a jornada obrigatória é reduzida proporcionalmente (período da tarde conta normalmente).`}
+                          {feriadoForm.bloqueiaRegistro
+                            ? feriadoForm.marcoHorario
+                              ? `Bloqueio de registro ${feriadoForm.marcoLado === "ANTES" ? `antes das ${feriadoForm.marcoHorario}` : `a partir das ${feriadoForm.marcoHorario}`}.`
+                              : "Funcionários não poderão registrar ponto neste dia."
+                            : "Funcionários poderão registrar ponto normalmente neste dia."}
                         </p>
-                      )}
-                    </div>
-
-                    {/* Bloqueio de registro */}
-                    <div
-                      style={{
-                        background: feriadoForm.bloqueiaRegistro
-                          ? "rgba(185,28,28,0.05)"
-                          : "rgba(21,128,61,0.05)",
-                        border: `1px solid ${feriadoForm.bloqueiaRegistro ? "rgba(185,28,28,0.18)" : "rgba(21,128,61,0.18)"}`,
-                        borderRadius: "var(--radius-md)",
-                        padding: "12px 14px"
-                      }}
-                    >
-                      <div
+                      </div>
+                      <button
+                        onClick={() =>
+                          setFeriadoForm((f) => ({ ...f, bloqueiaRegistro: !f.bloqueiaRegistro }))
+                        }
                         style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 12
+                          width: 44,
+                          height: 24,
+                          borderRadius: 12,
+                          border: "none",
+                          cursor: "pointer",
+                          flexShrink: 0,
+                          background: feriadoForm.bloqueiaRegistro ? "#b91c1c" : "#15803d",
+                          position: "relative",
+                          transition: "background 200ms"
                         }}
                       >
-                        <div>
-                          <p
-                            style={{
-                              fontSize: 13.5,
-                              fontWeight: 600,
-                              color: feriadoForm.bloqueiaRegistro ? "#b91c1c" : "#15803d",
-                              margin: 0
-                            }}
-                          >
-                            {feriadoForm.bloqueiaRegistro
-                              ? "🔒 Registro bloqueado"
-                              : "🔓 Registro liberado"}
-                          </p>
-                          <p
-                            style={{
-                              fontSize: 11.5,
-                              color: "var(--ink-500)",
-                              margin: "3px 0 0",
-                              lineHeight: 1.4
-                            }}
-                          >
-                            {feriadoForm.bloqueiaRegistro
-                              ? feriadoForm.marcoHorario
-                                ? `Bloqueio de registro ${feriadoForm.marcoLado === "ANTES" ? `antes das ${feriadoForm.marcoHorario}` : `a partir das ${feriadoForm.marcoHorario}`}.`
-                                : "Funcionários não poderão registrar ponto neste dia."
-                              : "Funcionários poderão registrar ponto normalmente neste dia."}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() =>
-                            setFeriadoForm((f) => ({ ...f, bloqueiaRegistro: !f.bloqueiaRegistro }))
-                          }
+                        <span
                           style={{
-                            width: 44,
-                            height: 24,
-                            borderRadius: 12,
-                            border: "none",
-                            cursor: "pointer",
-                            flexShrink: 0,
-                            background: feriadoForm.bloqueiaRegistro ? "#b91c1c" : "#15803d",
-                            position: "relative",
-                            transition: "background 200ms"
+                            position: "absolute",
+                            top: 3,
+                            left: feriadoForm.bloqueiaRegistro ? 22 : 3,
+                            width: 18,
+                            height: 18,
+                            borderRadius: "50%",
+                            background: "#fff",
+                            transition: "left 200ms",
+                            boxShadow: "0 1px 3px rgba(0,0,0,0.25)"
                           }}
-                        >
-                          <span
-                            style={{
-                              position: "absolute",
-                              top: 3,
-                              left: feriadoForm.bloqueiaRegistro ? 22 : 3,
-                              width: 18,
-                              height: 18,
-                              borderRadius: "50%",
-                              background: "#fff",
-                              transition: "left 200ms",
-                              boxShadow: "0 1px 3px rgba(0,0,0,0.25)"
-                            }}
-                          />
-                        </button>
-                      </div>
+                        />
+                      </button>
                     </div>
-                  </>
-                )}
-
-                {/* Justificativa / Observação */}
-                <div>
-                  <label
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
-                      color: "var(--ink-500)",
-                      display: "block",
-                      marginBottom: 5
-                    }}
-                  >
-                    {ehAbonoForm ? "Ato/Portaria (observação)" : "Justificativa / Observação"}
-                    <span style={{ fontWeight: 400, textTransform: "none", marginLeft: 4 }}>
-                      (opcional)
-                    </span>
-                  </label>
-                  <textarea
-                    value={feriadoForm.observacao}
-                    onChange={(e) => setFeriadoForm((f) => ({ ...f, observacao: e.target.value }))}
-                    placeholder={
-                      ehAbonoForm
-                        ? "Ex: Portaria nº 12/2026 da Presidência"
-                        : "Ex: Ponto facultativo concedido pela direção"
-                    }
-                    rows={2}
-                    style={{
-                      width: "100%",
-                      padding: "8px 10px",
-                      border: "1px solid rgba(122,30,38,0.14)",
-                      borderRadius: "var(--radius-md)",
-                      fontSize: 13,
-                      resize: "vertical",
-                      boxSizing: "border-box" as const,
-                      fontFamily: "var(--font-body)"
-                    }}
-                  />
-                </div>
-
-                {ehAbonoForm && (
-                  <div style={{ fontSize: 12, color: "var(--ink-500)" }}>
-                    Como o funcionário verá no histórico:{" "}
-                    <span
-                      className="badge badge-gray"
-                      style={{ marginLeft: 4, fontSize: 11.5, whiteSpace: "normal" }}
-                    >
-                      {feriadoForm.nome.trim() || "Nome do abono"}
-                    </span>
                   </div>
-                )}
+                </>
+              )}
 
-                {exigeCienciaAbono && (
-                  <label
-                    style={{
-                      display: "flex",
-                      gap: 8,
-                      alignItems: "flex-start",
-                      fontSize: 12.5,
-                      color: "var(--ink-700)",
-                      lineHeight: 1.45,
-                      cursor: "pointer",
-                      padding: "10px 12px",
-                      borderRadius: "var(--radius-md)",
-                      border: `1px solid ${cienteAbono ? `${ABONO_COR}66` : "rgba(185,28,28,0.25)"}`,
-                      background: cienteAbono ? `${ABONO_COR}0d` : "rgba(185,28,28,0.03)"
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={cienteAbono}
-                      onChange={(e) => setCienteAbono(e.target.checked)}
-                      style={{ width: 16, height: 16, marginTop: 1, accentColor: ABONO_COR }}
-                    />
-                    <span>
-                      {ehAbonoForm
-                        ? "Estou ciente de que este dia não é um feriado convencional e que o abono se aplica a todos os funcionários."
-                        : "Estou ciente de que este dia deixará de ser um abono do RH e passará a seguir as regras de feriado convencional."}
-                      {trocouModalidade &&
-                        " O banco de horas desta data será recalculado para todos os funcionários."}
-                    </span>
-                  </label>
-                )}
+              {/* Justificativa / Observação */}
+              <div>
+                <label
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.05em",
+                    color: "var(--ink-500)",
+                    display: "block",
+                    marginBottom: 5
+                  }}
+                >
+                  {ehAbonoForm ? "Ato/Portaria (observação)" : "Justificativa / Observação"}
+                  <span style={{ fontWeight: 400, textTransform: "none", marginLeft: 4 }}>
+                    (opcional)
+                  </span>
+                </label>
+                <textarea
+                  value={feriadoForm.observacao}
+                  onChange={(e) => setFeriadoForm((f) => ({ ...f, observacao: e.target.value }))}
+                  placeholder={
+                    ehAbonoForm
+                      ? "Ex: Portaria nº 12/2026 da Presidência"
+                      : "Ex: Ponto facultativo concedido pela direção"
+                  }
+                  rows={2}
+                  style={{
+                    width: "100%",
+                    padding: "8px 10px",
+                    border: "1px solid rgba(122,30,38,0.14)",
+                    borderRadius: "var(--radius-md)",
+                    fontSize: 13,
+                    resize: "vertical",
+                    boxSizing: "border-box" as const,
+                    fontFamily: "var(--font-body)"
+                  }}
+                />
               </div>
 
-              <div
-                style={{ display: "flex", justifyContent: "space-between", gap: 10, marginTop: 20 }}
-              >
-                <div>
-                  {editandoFeriado && (
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      style={{ color: "var(--red)", borderColor: "rgba(200,57,63,0.25)" }}
-                      onClick={() => {
-                        void deletarFeriado(editandoFeriado.id);
-                        setFeriadoModal(false);
-                        setEditandoFeriado(null);
-                      }}
-                    >
-                      <Trash2Icon size={13} /> Excluir
-                    </button>
-                  )}
+              {ehAbonoForm && (
+                <div style={{ fontSize: 12, color: "var(--ink-500)" }}>
+                  Como o funcionário verá no histórico:{" "}
+                  <span
+                    className="badge badge-gray"
+                    style={{ marginLeft: 4, fontSize: 11.5, whiteSpace: "normal" }}
+                  >
+                    {feriadoForm.nome.trim() || "Nome do abono"}
+                  </span>
                 </div>
-                <div style={{ display: "flex", gap: 10 }}>
+              )}
+
+              {exigeCienciaAbono && (
+                <label
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    alignItems: "flex-start",
+                    fontSize: 12.5,
+                    color: "var(--ink-700)",
+                    lineHeight: 1.45,
+                    cursor: "pointer",
+                    padding: "10px 12px",
+                    borderRadius: "var(--radius-md)",
+                    border: `1px solid ${cienteAbono ? `${ABONO_COR}66` : "rgba(185,28,28,0.25)"}`,
+                    background: cienteAbono ? `${ABONO_COR}0d` : "rgba(185,28,28,0.03)"
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={cienteAbono}
+                    onChange={(e) => setCienteAbono(e.target.checked)}
+                    style={{ width: 16, height: 16, marginTop: 1, accentColor: ABONO_COR }}
+                  />
+                  <span>
+                    {ehAbonoForm
+                      ? "Estou ciente de que este dia não é um feriado convencional e que o abono se aplica a todos os funcionários."
+                      : "Estou ciente de que este dia deixará de ser um abono do RH e passará a seguir as regras de feriado convencional."}
+                    {trocouModalidade &&
+                      " O banco de horas desta data será recalculado para todos os funcionários."}
+                  </span>
+                </label>
+              )}
+            </div>
+
+            <div
+              style={{ display: "flex", justifyContent: "space-between", gap: 10, marginTop: 20 }}
+            >
+              <div>
+                {editandoFeriado && (
                   <button
                     className="btn btn-ghost btn-sm"
+                    style={{ color: "var(--red)", borderColor: "rgba(200,57,63,0.25)" }}
                     onClick={() => {
+                      void deletarFeriado(editandoFeriado.id);
                       setFeriadoModal(false);
                       setEditandoFeriado(null);
                     }}
                   >
-                    Cancelar
+                    <Trash2Icon size={13} /> Excluir
                   </button>
-                  <button
-                    className="btn btn-primary btn-sm"
-                    onClick={() => void salvarFeriadoModal()}
-                    disabled={
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 10 }}>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setFeriadoModal(false);
+                    setEditandoFeriado(null);
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void salvarFeriadoModal()}
+                  disabled={
+                    !feriadoForm.data ||
+                    !feriadoForm.nome.trim() ||
+                    (exigeCienciaAbono && !cienteAbono)
+                  }
+                  style={{
+                    opacity:
                       !feriadoForm.data ||
                       !feriadoForm.nome.trim() ||
                       (exigeCienciaAbono && !cienteAbono)
-                    }
-                    style={{
-                      opacity:
-                        !feriadoForm.data ||
-                        !feriadoForm.nome.trim() ||
-                        (exigeCienciaAbono && !cienteAbono)
-                          ? 0.5
-                          : 1,
-                      ...(ehAbonoForm ? { background: ABONO_COR, borderColor: ABONO_COR } : {})
-                    }}
-                  >
-                    {ehAbonoForm
-                      ? editandoFeriado
-                        ? "Salvar abono"
-                        : "Abonar dia"
-                      : editandoFeriado
-                        ? "Salvar alterações"
-                        : "Adicionar feriado"}
-                  </button>
-                </div>
+                        ? 0.5
+                        : 1,
+                    ...(ehAbonoForm ? { background: ABONO_COR, borderColor: ABONO_COR } : {})
+                  }}
+                >
+                  {ehAbonoForm
+                    ? editandoFeriado
+                      ? "Salvar abono"
+                      : "Abonar dia"
+                    : editandoFeriado
+                      ? "Salvar alterações"
+                      : "Adicionar feriado"}
+                </button>
               </div>
             </div>
-          </div>
+          </Modal>
         )}
 
         {/* ═══════ TAB: NOTIFICAÇÕES ═══════ */}

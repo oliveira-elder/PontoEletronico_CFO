@@ -224,6 +224,13 @@ export const ENDPOINT_CATALOG: EndpointCatalogEntry[] = [
   },
   {
     method: "GET",
+    pathPattern: "/ponto/config/rep-p/ficha-inpi",
+    titulo: "Dados para registro no INPI (REP-P)",
+    descricao: "Baixa o PDF com o algoritmo, o resumo hash e os dados para preencher o e-Software.",
+    categoria: "Configurações"
+  },
+  {
+    method: "GET",
     pathPattern: "/ponto/config/registro-inpi",
     titulo: "Registro no INPI",
     descricao: "Consulta o checklist do registro do programa no INPI.",
@@ -1298,6 +1305,13 @@ export const ENDPOINT_CATALOG: EndpointCatalogEntry[] = [
     categoria: "Dashboard"
   },
   {
+    method: "PUT",
+    pathPattern: "/ponto/ferias-controle/programacao/:solicitacaoId/prazo-pagamento",
+    titulo: "Prazo de pagamento das férias",
+    descricao: "RH define o prazo de pagamento (campo de planejamento) de uma programação.",
+    categoria: "Férias"
+  },
+  {
     method: "GET",
     pathPattern: "/ponto/ferias-controle/painel",
     titulo: "Controle geral de férias",
@@ -1461,15 +1475,14 @@ export const ENDPOINT_CATALOG: EndpointCatalogEntry[] = [
     pathPattern: "/auditoria/rh/funcionarios/:id/correcao-ponto",
     titulo: "RH cria correção de ponto",
     descricao:
-      "RH registra uma correção de ponto em nome do funcionário, para aprovação do Gerente de RH.",
+      "RH registra uma correção de ponto em nome do funcionário, para aprovação do Chefe de RH.",
     categoria: "Aprovações"
   },
   {
     method: "PATCH",
     pathPattern: "/auditoria/admin/correcoes-rh/:id",
     titulo: "Aprovar correção criada pelo RH",
-    descricao:
-      "Gerente de RH (ponto-admin) aprova ou rejeita uma correção de ponto criada pelo RH.",
+    descricao: "Chefe de RH (ponto-admin) aprova ou rejeita uma correção de ponto criada pelo RH.",
     categoria: "Aprovações"
   },
 
@@ -2492,21 +2505,21 @@ export const ENDPOINT_CATALOG: EndpointCatalogEntry[] = [
     method: "GET",
     pathPattern: "/ponto/perfis-rh/funcionarios",
     titulo: "Listar perfis do RH",
-    descricao: "Gerente de RH lista os funcionários do RH e as permissões de cada um.",
+    descricao: "Chefe de RH lista os funcionários do RH e as permissões de cada um.",
     categoria: "Perfis do RH"
   },
   {
     method: "PUT",
     pathPattern: "/ponto/perfis-rh/funcionarios/:id",
     titulo: "Salvar perfil do RH",
-    descricao: "Gerente de RH define as abas e funções liberadas para um funcionário do RH.",
+    descricao: "Chefe de RH define as abas e funções liberadas para um funcionário do RH.",
     categoria: "Perfis do RH"
   },
   {
     method: "POST",
     pathPattern: "/ponto/perfis-rh/copiar",
     titulo: "Copiar perfil do RH",
-    descricao: "Gerente de RH aplica o perfil de um funcionário do RH a vários outros.",
+    descricao: "Chefe de RH aplica o perfil de um funcionário do RH a vários outros.",
     categoria: "Perfis do RH"
   },
 

@@ -1,4 +1,5 @@
 import { dataCivilPeriodo } from "./horario-brasilia";
+import { dispensaDoPeriodo } from "./ferias-documentos";
 
 /**
  * Férias divididas: o 1º período segue o fluxo normal de Aviso + Recibo da solicitação.
@@ -39,10 +40,12 @@ export interface PeriodoRodada {
   fim: string;
 }
 
-/** Períodos a partir do 2º (ordem cronológica) que ainda não começaram. */
+/**
+ * Períodos a partir do 2º (ordem cronológica) que exigem documentos: todos os não dispensados,
+ * inclusive os já iniciados (envio atrasado).
+ */
 export function periodosComRodada(
-  meta: Record<string, unknown> | null | undefined,
-  hojeIso: string
+  meta: Record<string, unknown> | null | undefined
 ): PeriodoRodada[] {
   const lista = Array.isArray(meta?.periodos)
     ? (meta!.periodos as Array<{ dataInicio?: string; dataFim?: string }>)
@@ -55,7 +58,7 @@ export function periodosComRodada(
     .filter((p) => p.inicio && p.fim)
     .sort((a, b) => (a.inicio < b.inicio ? -1 : 1))
     .map((p, i) => ({ ordem: i + 1, ...p }))
-    .filter((p) => p.ordem >= 2 && p.inicio >= hojeIso);
+    .filter((p) => p.ordem >= 2 && !dispensaDoPeriodo(meta, p.ordem));
 }
 
 /**

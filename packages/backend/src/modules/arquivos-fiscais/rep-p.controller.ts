@@ -21,10 +21,41 @@ import { RepLivroService } from "../rep/rep-livro.service";
 import { RepPService, type RegistroInpiDto } from "../rep/rep-p.service";
 import { SeloIcpService } from "../selo-icp/selo-icp.service";
 import { gerarAtestadoTecnico, type TipoAtestado } from "./atestado-tecnico";
+import { gerarFichaInpi } from "./ficha-inpi";
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
+import { calcularEscopo, lerLock, raizBackend } from "../rep/escopo-hash";
 import { versaoDoSistema } from "../rep/rep-p.service";
 
 interface AuthRequest {
   user: { sub: string; name?: string };
+}
+
+/** Resumo digital lacrado do código-fonte (o mesmo do registro) e se o código atual ainda confere. */
+function hashLacrado() {
+  const lock = lerLock();
+  if (!lock) return null;
+  const atual = calcularEscopo();
+  return {
+    algoritmo: lock.algoritmo,
+    resumo: lock.hash,
+    seladoEm: new Date(lock.selado_em).toLocaleDateString("pt-BR", {
+      timeZone: "America/Sao_Paulo"
+    }),
+    arquivos: lock.itens.length,
+    divergente: atual.hash !== lock.hash
+  };
+}
+
+/** SHA-256 do pacote guardado em `inpi-registro/`, se estiver acessível neste ambiente. */
+function pacoteDoHash(resumo: string) {
+  const nomeHash = `inpi-registro/codigo-fonte-registro-v${versaoDoSistema()}-${resumo.slice(0, 10)}.hash.txt`;
+  const caminho = join(raizBackend(), "../..", nomeHash);
+  if (!existsSync(caminho)) return null;
+  const m = /Pacote \(confer[^:]*:\s*(\S+)\s+\(SHA-256 ([0-9a-f]{64})\)/i.exec(
+    readFileSync(caminho, "utf8")
+  );
+  return m ? { nome: m[1], sha256: m[2] } : null;
 }
 
 /** Configuração do REP-P (Portaria MTP 671/2021, arts. 78 e 91): identificação, registro no INPI e virada. */
@@ -130,6 +161,7 @@ export class RepPController {
       },
       destinatario: { razao: c.nome, cnpj },
       programa: { identificador: c.ptrpNome, versao: versaoDoSistema() },
+      hash: tipo === "REP_P" ? hashLacrado() : null,
       inpi: {
         registro: (c.repInpiRegistro ?? "").replace(/\D/g, "") || null,
         certificado: reg?.certificadoNumero
@@ -140,6 +172,43 @@ export class RepPController {
     res.set({
       "Content-Type": "application/pdf",
       "Content-Disposition": `attachment; filename="Atestado-Tecnico-${tipo === "REP_P" ? "REP-P" : "PTRP"}.pdf"`
+    });
+    res.send(pdf);
+  }
+
+  /** Dados para preencher o e-Software (algoritmo e resumo hash, programa, titular, autores). */
+  @RecursoRh("configuracoes.institucional.rep-p")
+  @Get("rep-p/ficha-inpi")
+  @Roles("RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN")
+  async fichaInpi(@Res() res: Response) {
+    const c = await this.prisma.configuracaoSistema.findUnique({ where: { id: "singleton" } });
+    if (!c) throw new BadRequestException("Configuração da instituição não encontrada.");
+    const hash = hashLacrado();
+    if (!hash) {
+      throw new BadRequestException(
+        "O código-fonte ainda não tem lacre (rep-escopo.lock.json): não há hash para informar ao INPI."
+      );
+    }
+    const cnpj = (c.ptrpDesenvolvedorCnpj || c.cnpj || "").replace(/\D/g, "");
+    const pdf = await gerarFichaInpi({
+      titulo: c.ptrpNome,
+      versao: versaoDoSistema(),
+      hash,
+      pacote: pacoteDoHash(hash.resumo),
+      divergente: hash.divergente,
+      titular: {
+        razao: c.ptrpDesenvolvedorRazao || c.nome,
+        cnpj,
+        endereco: [c.endereco, c.numero, c.bairro, c.cidade, c.uf, c.cep]
+          .filter(Boolean)
+          .join(", "),
+        email: c.ptrpDesenvolvedorEmail || c.emailInstitucional || ""
+      },
+      geradoEm: new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })
+    });
+    res.set({
+      "Content-Type": "application/pdf",
+      "Content-Disposition": 'attachment; filename="Dados-Registro-INPI-REP-P.pdf"'
     });
     res.send(pdf);
   }

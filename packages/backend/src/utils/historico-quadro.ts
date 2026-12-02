@@ -1,5 +1,6 @@
+import { aplicarLactante } from "./lactante";
 import { parseObservacoes } from "./registro-observacoes";
-import { ehDiaAbonado } from "./feriado-rotulo";
+import { ehDiaAbonado, rotuloDiaParcial } from "./feriado-rotulo";
 import {
   dataBrasiliaISO,
   dataCivilISO,
@@ -155,6 +156,8 @@ export interface DiaQuadroPdf {
   /** Débito e crédito do dia no banco de horas. */
   debitoMin?: number;
   creditoMin?: number;
+  /** Benefício da lactante (CLT art. 396) aplicado no dia: minutos de jornada abatidos e déficit perdoado. */
+  lactante?: { abatimentoMin: number; perdoadoMin: number };
 }
 
 export interface RelatorioQuadroMensal {
@@ -387,6 +390,7 @@ export function montarRelatorioQuadro(
       dataCivilISO(f.data),
       {
         nome: f.nome,
+        tipo: f.tipo,
         abono: ehDiaAbonado(f),
         marcoHorario: f.marcoHorario,
         marcoLado: f.marcoLado
@@ -396,6 +400,24 @@ export function montarRelatorioQuadro(
 
   const totalDays = new Date(ano, mes, 0).getDate();
   const dias: DiaQuadroPdf[] = [];
+  /* Lactante (CLT art. 396): mesma regra do banco de horas (aplicarLactante), para quadro e
+     banco gerarem o mesmo saldo bruto. */
+  const aplicarLactanteAoDia = (dia: DiaQuadroPdf, jornadaRefMin: number) => {
+    if (dia.saldoMin === null || dia.multiplicadorPct) return;
+    const l = aplicarLactante({
+      dia: dia.iso,
+      saldoSemMin: dia.saldoMin,
+      jornadaMin: jornadaRefMin,
+      vigencia: jornada.lactante
+    });
+    if (!l.ativo) return;
+    dia.saldoMin = l.saldoMin;
+    dia.saldoFormatado = fmtSaldoMin(l.saldoMin);
+    dia.lactante = {
+      abatimentoMin: jornadaRefMin - l.jornadaEsperadaMin,
+      perdoadoMin: l.perdoadoMin
+    };
+  };
 
   for (let d = 1; d <= totalDays; d++) {
     const iso = `${ano}-${String(mes).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
@@ -650,10 +672,11 @@ export function montarRelatorioQuadro(
           saldoMin: -jornadaMandatoria,
           saldoFormatado: jornadaMandatoria === 0 ? "—" : fmtSaldoMin(-jornadaMandatoria),
           status: feriadoDia.marcoHorario
-            ? `Feriado parcial: ${feriadoDia.nome} (${feriadoDia.marcoLado === "ANTES" ? "até" : "após"} ${feriadoDia.marcoHorario})`
+            ? rotuloDiaParcial(feriadoDia)
             : `Feriado: ${feriadoDia.nome}`,
           statusInterno: jornadaMandatoria > 0 ? "FALTA" : "AFASTAMENTO"
         });
+        aplicarLactanteAoDia(dias[dias.length - 1], jornadaMandatoria);
       } else if (parciais.length > 0) {
         const jornadaMin = calcularJornadaComAtestadosParciais(janelasParciais, {
           horaEntrada: jornada.horaEntrada ?? "08:00",
@@ -678,6 +701,7 @@ export function montarRelatorioQuadro(
           statusInterno: jornadaMin > 0 ? "FALTA" : "AFASTAMENTO",
           remunerado: jornadaMin === 0 && diaUtilRemunerado
         });
+        aplicarLactanteAoDia(dias[dias.length - 1], jornadaMin);
       } else {
         const jornadaMin = jornadaEsperadaMin(iso, jornada);
         dias.push({
@@ -694,6 +718,7 @@ export function montarRelatorioQuadro(
           status: "Sem registro",
           statusInterno: "FALTA"
         });
+        aplicarLactanteAoDia(dias[dias.length - 1], jornadaMin);
       }
       continue;
     }
@@ -789,6 +814,8 @@ export function montarRelatorioQuadro(
     let saldoMin: number | null;
     let multiplicadorPct: number | undefined;
     const jornadaBase = jornadaEsperadaMin(iso, jornada);
+    /* Jornada de referência do dia (após atestado/feriado parcial) para o abatimento da lactante. */
+    let jornadaParaLactante = 0;
     const regsMinParaCredito =
       parciais.length > 0
         ? dayRegs.map((r) => ({
@@ -817,6 +844,7 @@ export function montarRelatorioQuadro(
             almocoPodeIniciarAte: jornada.almocoPodeIniciarAte ?? "13:00"
           })
         : jornadaBase;
+    jornadaParaLactante = jornadaMin;
     if (feriadoDia) {
       if (feriadoDia.marcoHorario) {
         // Feriado parcial: proporcional simples
@@ -829,11 +857,13 @@ export function montarRelatorioQuadro(
             jornadaDiariaMin: jornadaBase
           }
         );
+        jornadaParaLactante = jornadaMandatoria;
         saldoMin =
           statusInterno === "FALTA" || saldoComoFalta
             ? -jornadaMandatoria
             : horasMin - jornadaMandatoria;
       } else {
+        jornadaParaLactante = 0;
         // Feriado dia todo: saldo = horas * feriadoPct%
         saldoMin = Math.round((horasMin * feriadoPct) / 100);
         multiplicadorPct = feriadoPct;
@@ -849,6 +879,11 @@ export function montarRelatorioQuadro(
         almocoPodeIniciarAte: jornada.almocoPodeIniciarAte ?? "13:00",
         fecharVespertinoNoMarco: iso < hojeBrasiliaISO()
       });
+      if (prep.almocoNaoComputadoMin > 0) {
+        ajustesAlmocoDia.push(
+          `Almoço não computado: ${prep.almocoNaoComputadoMin} min (dia de atestado parcial sem almoço registrado)`
+        );
+      }
       horasMin = calcHorasTrabalhadasMinutos(prep.registros, {
         exigirIntervalo: !prep.semAlmoco,
         almocoMinMin: jornada.almocoMinMin ?? 60,
@@ -897,7 +932,7 @@ export function montarRelatorioQuadro(
       }
     }
 
-    dias.push({
+    const diaComRegistro: DiaQuadroPdf = {
       iso,
       entrada,
       inicioIntervalo,
@@ -913,7 +948,7 @@ export function montarRelatorioQuadro(
           ? labelAtestadosParciais(parciais)
           : feriadoDia
             ? feriadoDia.marcoHorario
-              ? `Trabalhado (Feriado parcial: ${feriadoDia.nome})`
+              ? `Trabalhado (${feriadoDia.tipo === "ABONO" ? "Abono parcial" : "Feriado parcial"}: ${feriadoDia.nome})`
               : `Trabalhado (Feriado: ${feriadoDia.nome})`
             : statusInterno === "OK" && opts?.rotuloModalidadePorDia?.[iso]
               ? `${statusPdfDe(statusInterno, false)} - ${opts.rotuloModalidadePorDia[iso]}`
@@ -927,7 +962,9 @@ export function montarRelatorioQuadro(
       ...(cicloDia.cicloIncompleto || cicloPres.cicloIncompleto
         ? { cicloIncompleto: cicloDia.cicloIncompleto ?? cicloPres.cicloIncompleto }
         : {})
-    });
+    };
+    aplicarLactanteAoDia(diaComRegistro, jornadaParaLactante);
+    dias.push(diaComRegistro);
   }
 
   const horasTrabalhadasMinutos = dias

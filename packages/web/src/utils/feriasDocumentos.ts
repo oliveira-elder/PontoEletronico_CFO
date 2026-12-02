@@ -57,6 +57,49 @@ export function primeiroPeriodoFerias(
   return ordenados[0] ?? null;
 }
 
+export interface DispensaDocumentos {
+  observacao: string;
+  porNome?: string | null;
+  em?: string | null;
+}
+
+/** Períodos de gozo em ordem cronológica (ordem 1, 2, 3…). */
+export function periodosDeFerias(meta: Record<string, unknown> | null | undefined) {
+  const lista = Array.isArray(meta?.periodos)
+    ? (meta!.periodos as Array<{ dataInicio?: string; dataFim?: string }>)
+    : [];
+  return lista
+    .map((p) => ({
+      inicio: dataCivilPeriodo(String(p.dataInicio ?? "")),
+      fim: dataCivilPeriodo(String(p.dataFim ?? p.dataInicio ?? ""))
+    }))
+    .filter((p) => p.inicio && p.fim)
+    .sort((a, b) => (a.inicio < b.inicio ? -1 : 1))
+    .map((p, i) => ({ ordem: i + 1, ...p }));
+}
+
+/** Espelho de `dispensaDoPeriodo` do backend (null = o período exige Aviso e Recibo). */
+export function dispensaDoPeriodo(
+  meta: Record<string, unknown> | null | undefined,
+  ordem: number
+): DispensaDocumentos | null {
+  const gravadas = meta?.dispensaDocumentos as Record<string, DispensaDocumentos> | undefined;
+  if (gravadas) return gravadas[String(ordem)] ?? null;
+  if (meta?.acaoRh !== "CONSOLIDADA") return null;
+  const registro = meta.aprovadaSemFluxo as { em?: string; justificativa?: string } | undefined;
+  const periodo = periodosDeFerias(meta).find((p) => p.ordem === ordem);
+  if (!periodo || !registro?.em) return null;
+  const dia = new Date(registro.em).toLocaleDateString("en-CA", {
+    timeZone: "America/Sao_Paulo"
+  });
+  if (periodo.inicio > dia) return null;
+  return {
+    observacao: registro.justificativa ?? String(meta.justificativaRh ?? ""),
+    porNome: (meta.rhNome as string | undefined) ?? null,
+    em: registro.em
+  };
+}
+
 /** Texto do prazo: "prazo 14/12/2026 · faltam 5 dias" / "vence hoje" / "prazo vencido em …". */
 export function textoPrazo(
   prazo: string | null,

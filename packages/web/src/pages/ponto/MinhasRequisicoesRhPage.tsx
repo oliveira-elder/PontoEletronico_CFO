@@ -1,3 +1,4 @@
+import { ACEITOS_REQUISICAO, erroArquivoRequisicao } from "../../utils/arquivoRequisicao";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MeuExameCard } from "../../components/saude/MeuExameCard";
 import { FormEnviarExame } from "../../components/saude/FormEnviarExame";
@@ -139,6 +140,12 @@ function MinhaReqCard({
   function handleArquivo(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    const recusa = erroArquivoRequisicao(file);
+    setErro(recusa ?? "");
+    if (recusa) {
+      e.target.value = "";
+      return;
+    }
     setArquivoNome(file.name);
     const reader = new FileReader();
     reader.onload = () => setArquivoBase64(reader.result as string);
@@ -157,7 +164,8 @@ function MinhaReqCard({
         `/requisicoes-rh/${item.id}/responder`,
         {
           texto: texto.trim() || undefined,
-          arquivoBase64: arquivoBase64 || undefined
+          arquivoBase64: arquivoBase64 || undefined,
+          arquivoNome: arquivoBase64 ? arquivoNome : undefined
         },
         token
       );
@@ -394,7 +402,7 @@ function MinhaReqCard({
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".pdf,.jpg,.jpeg,.png"
+                  accept={ACEITOS_REQUISICAO}
                   onChange={handleArquivo}
                   style={{ display: "none" }}
                 />
@@ -414,7 +422,7 @@ function MinhaReqCard({
                   }}
                 >
                   <UploadIcon size={14} />
-                  {arquivoNome || "Anexar arquivo (PDF ou imagem)"}
+                  {arquivoNome || "Anexar arquivo (PDF, Word, Excel ou imagem)"}
                 </button>
               </div>
 
@@ -624,7 +632,13 @@ export function MinhasRequisicoesRhPage() {
           <p style={{ margin: "2px 0 0", fontSize: 12, color: "var(--ink-500)" }}>
             Também disponível em Solicitações → Férias. Assinando aqui, a pendência sai de lá.
           </p>
-          {f.status === "AGUARDANDO_DOCUMENTO_FUNCIONARIO" && (
+          {(f.status === "AGUARDANDO_DOCUMENTO_FUNCIONARIO" ||
+            (
+              (f.metadados?.documentosFerias ?? []) as Array<{
+                urlAssinado?: string;
+                rejeicao?: unknown;
+              }>
+            ).some((d) => !d.urlAssinado && !d.rejeicao)) && (
             <AssinarDocumentosFerias solicitacao={f} onAssinado={carregar} />
           )}
           <AssinarRodadasFerias solicitacao={f} onAssinado={carregar} />

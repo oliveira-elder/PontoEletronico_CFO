@@ -73,7 +73,7 @@ export class PermissaoRhGuard implements CanActivate {
     req.permissoesRh = concedidos;
     if (recursos.some((r) => temRecursoRh(concedidos, r))) return true;
     throw new ForbiddenException(
-      "Seu perfil do RH não dá acesso a este recurso. Fale com o Gerente de RH."
+      "Seu perfil do RH não dá acesso a este recurso. Fale com o Chefe de RH."
     );
   }
 }
@@ -105,7 +105,7 @@ export async function exigirRecursoRh(
   const concedidos = await carregarPermissoesRh(prisma, user?.sub);
   if (!temRecursoRh(concedidos, recurso)) {
     throw new ForbiddenException(
-      "Seu perfil do RH não dá acesso a este recurso. Fale com o Gerente de RH."
+      "Seu perfil do RH não dá acesso a este recurso. Fale com o Chefe de RH."
     );
   }
 }

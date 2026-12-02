@@ -232,7 +232,7 @@ export class RepEscopoService implements OnModuleInit {
     const corpo =
       "Arquivos do núcleo do REP-P foram alterados em relação ao lacre: " +
       (divergencias.map((d) => d.id).join(", ") || "lacre inconsistente") +
-      ". Veja Sistema → Integridade do código.";
+      ". Veja Start / Super Admin → Integridade do código (REP-P).";
     for (const u of users) {
       await this.prisma.notificacao.create({
         data: {

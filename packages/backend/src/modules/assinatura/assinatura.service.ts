@@ -1,3 +1,4 @@
+import type { VigenciaLactante } from "../../utils/lactante";
 import {
   Injectable,
   Logger,
@@ -87,6 +88,7 @@ function cobreMesInteiro(
 const sobrepoe = (p: IntervaloCessao, ini: string, fim: string) =>
   p.inicio <= fim && (p.fim ?? "9999-12-31") >= ini;
 import { urlHomeSistema } from "../notificacao/atalhos-evento";
+import type { ZeragemBanco } from "../../utils/banco-horas-zeragem";
 import {
   codigoAssinaturaCoincide,
   codigoCienciaGestorExibido,
@@ -207,7 +209,7 @@ const ETAPA_SOLICITACAO_FOLHA: Record<string, string> = {
   PENDENTE: "aguardando o chefe",
   AGUARDANDO_RH: "aguardando o RH",
   AGUARDANDO_DOCUMENTO_FUNCIONARIO: "aguardando o seu documento",
-  AGUARDANDO_GESTOR_RH: "aguardando o Gerente de RH"
+  AGUARDANDO_GESTOR_RH: "aguardando o Chefe de RH"
 };
 
 const fmtDiaBr = (iso: string) => iso.split("-").reverse().join("/");
@@ -261,7 +263,7 @@ function montarMensagemCorrecaoPendenteFolha(
     `5. Se a ausência for por atestado médico:\n` +
     `   Solicitações → Nova solicitação → Atestado médico\n` +
     `   Anexe o documento e informe o período.\n` +
-    `6. Acompanhe em Solicitações → Minhas solicitações até a aprovação.\n` +
+    `6. Acompanhe em Solicitações até a aprovação.\n` +
     `7. Volte ao Histórico, no mesmo mês. Quando todos os dias estiverem regularizados, o botão Assinar Quadro será liberado.\n\n` +
     `Regularize o quanto antes para não atrasar o fechamento da folha.`;
   return { titulo, corpo };
@@ -293,7 +295,7 @@ const PDF_FONTS = getPdfFonts();
  * Versão do layout da folha em PDF. Aumente a cada mudança visual: as folhas concluídas e AINDA
  * NÃO seladas são regeradas no próximo download; as seladas com ICP-Brasil nunca mudam.
  */
-const VERSAO_LAYOUT_PDF = 11;
+const VERSAO_LAYOUT_PDF = 13;
 
 @Injectable()
 export class AssinaturaService implements OnModuleInit {
@@ -1914,9 +1916,11 @@ export class AssinaturaService implements OnModuleInit {
     if (filtros.mes) periodoWhere.mes = filtros.mes;
     if (filtros.ano) periodoWhere.ano = filtros.ano;
     if (filtros.funcionarioId) periodoWhere.funcionarioId = filtros.funcionarioId;
-    if (filtros.gerenciaId) {
-      periodoWhere.funcionario = { gerenciaId: filtros.gerenciaId };
-    }
+    /* Funcionário desativado na Gestão não aparece na lista de validações (exceto ao consultar um específico). */
+    periodoWhere.funcionario = {
+      ...(filtros.funcionarioId ? {} : { ativo: true }),
+      ...(filtros.gerenciaId ? { gerenciaId: filtros.gerenciaId } : {})
+    };
     if (Object.keys(periodoWhere).length) where.periodo = periodoWhere;
 
     const [total, assinaturas] = await Promise.all([
@@ -2153,6 +2157,14 @@ export class AssinaturaService implements OnModuleInit {
     return this.listarFolhasAssinadasDoFuncionario(func.id);
   }
 
+  async nomeDoUsuario(keycloakSub: string): Promise<string | null> {
+    const u = await this.prisma.user.findFirst({
+      where: { externalId: keycloakSub },
+      select: { name: true }
+    });
+    return u?.name ?? null;
+  }
+
   async getAssinaturaParaPdf(id: string) {
     return this.prisma.assinaturaQuadro.findUnique({
       where: { id },
@@ -2234,6 +2246,11 @@ export class AssinaturaService implements OnModuleInit {
         jornadaHorasDia: true,
         jornadaPeriodoDesde: true,
         jornadaPeriodoAssociadoEm: true,
+        lactante: true,
+        lactanteInicio: true,
+        lactanteDuracao: true,
+        lactanteDuracaoUnidade: true,
+        lactanteProrrogadoAte: true,
         jornadaPeriodo: {
           select: { nome: true, jornadaDiariaMin: true, horaEntrada: true, horaSaida: true }
         },
@@ -2243,14 +2260,15 @@ export class AssinaturaService implements OnModuleInit {
     });
     const cfgJornada = await this.prisma.configuracaoSistema.findUnique({
       where: { id: "singleton" },
-      select: { horaEntrada: true, horaSaida: true }
+      select: { horaEntrada: true, horaSaida: true, lactanteMinutosDia: true }
     });
     const cfgSolicitacoes = await this.configSolicitacoesService.getConfig();
     const jornada = {
       ...resolverJornadaHistoricoContexto({
         ...funcJornada,
         configuracaoHoraEntrada: cfgJornada?.horaEntrada ?? null,
-        configuracaoHoraSaida: cfgJornada?.horaSaida ?? null
+        configuracaoHoraSaida: cfgJornada?.horaSaida ?? null,
+        configuracaoLactanteMinutosDia: cfgJornada?.lactanteMinutosDia ?? null
       }),
       atestadoTempoRetornoMin: cfgSolicitacoes.atestadoTempoRetornoMin,
       atestadoTempoIdaMin: cfgSolicitacoes.atestadoTempoIdaMin
@@ -2338,7 +2356,8 @@ export class AssinaturaService implements OnModuleInit {
       jornada,
       bancoMes: {
         saldoAntesMinutos: banco.saldoAntesMinutos,
-        saldoFinalMinutos: banco.saldoFinalMinutos
+        saldoFinalMinutos: banco.saldoFinalMinutos,
+        zeragens: banco.zeragens
       }
     };
   }
@@ -2531,7 +2550,7 @@ export class AssinaturaService implements OnModuleInit {
       horasTrabalhadasMinutos: number;
       saldoMinutos: number;
     },
-    bancoMes?: { saldoAntesMinutos: number; saldoFinalMinutos: number }
+    bancoMes?: { saldoAntesMinutos: number; saldoFinalMinutos: number; zeragens?: ZeragemBanco[] }
   ): Promise<ResumoBadgesPdf> {
     const diasOk = relatorio.dias.filter((d) => d.statusInterno === "OK").length;
     const faltas = relatorio.dias.filter((d) => d.statusInterno === "FALTA").length;
@@ -2548,6 +2567,7 @@ export class AssinaturaService implements OnModuleInit {
     /* Acumulado do ciclo até o mês anterior e no fim do mês: mesma conta da página do banco. */
     let saldoAcumuladoMesAnteriorMinutos = 0;
     let totalAcumuladoMinutos: number | null = null;
+    let zeragens: ZeragemBanco[] = [];
     if (!ocultarBancoHoras) {
       try {
         const mm = String(mes).padStart(2, "0");
@@ -2561,6 +2581,7 @@ export class AssinaturaService implements OnModuleInit {
           ));
         saldoAcumuladoMesAnteriorMinutos = b.saldoAntesMinutos;
         totalAcumuladoMinutos = b.saldoFinalMinutos;
+        zeragens = b.zeragens ?? [];
       } catch (err) {
         this.logger.warn(`montarResumoBadgesPdf: falha ao obter banco de horas — ${String(err)}`);
       }
@@ -2576,6 +2597,8 @@ export class AssinaturaService implements OnModuleInit {
       saldoAcumuladoMesAnteriorMinutos,
       labelMesAnterior,
       saldoMesMinutos,
+      /* Só quando houve virada de ciclo no mês (mantém igual o registro dos demais meses). */
+      ...(zeragens.length ? { zeragens } : {}),
       totalAcumuladoMinutos:
         totalAcumuladoMinutos ?? saldoAcumuladoMesAnteriorMinutos + saldoMesMinutos
     };
@@ -2584,7 +2607,13 @@ export class AssinaturaService implements OnModuleInit {
   /** Dados do empregador e da jornada contratual exibidos no Espelho de Ponto. */
   private async montarEspelhoExtras(
     funcionario: { dataAdmissao: Date | null; categoria?: string | null },
-    jornada: { atualMin: number; anteriorMin?: number; horaEntrada?: string; horaSaida?: string }
+    jornada: {
+      atualMin: number;
+      anteriorMin?: number;
+      horaEntrada?: string;
+      horaSaida?: string;
+      lactante?: VigenciaLactante | null;
+    }
   ): Promise<EspelhoExtrasPdf> {
     const cfg = await this.prisma.configuracaoSistema.findUnique({
       where: { id: "singleton" },
@@ -2612,6 +2641,7 @@ export class AssinaturaService implements OnModuleInit {
       razaoSocial: (cfg?.nome ?? "Conselho Federal de Odontologia").toUpperCase(),
       cnpj: cfg?.cnpj ?? null,
       dataAdmissao: funcionario.dataAdmissao,
+      lactacao: jornada.lactante ?? null,
       jornadaContratual,
       horarioContratual:
         jornada.horaEntrada && jornada.horaSaida

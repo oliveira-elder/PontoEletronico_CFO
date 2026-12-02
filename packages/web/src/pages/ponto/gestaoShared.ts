@@ -131,6 +131,8 @@ export interface Funcionario {
   jornadaPeriodo?: JornadaPeriodo | null;
   modoHomeOffice?: boolean;
   modoHibridoLocal?: boolean;
+  /** Híbrido: dias da semana (0=dom … 6=sáb) em casa. */
+  hibridoDias?: number[];
   supervisorEstagioId?: string | null;
   supervisorEstagio?: {
     id: string;
@@ -179,6 +181,14 @@ export interface Funcionario {
   nivelCargo?: "MEDIO" | "SUPERIOR" | "TECNICO" | null;
   valeTransporte?: boolean;
   registroPontoObrigatorio?: boolean | null;
+  registroPontoInicio?: string | null;
+  lactante?: boolean;
+  lactanteNascimentoFilho?: string | null;
+  lactanteInicio?: string | null;
+  lactanteDuracao?: number | null;
+  lactanteDuracaoUnidade?: string | null;
+  lactanteProrrogadoAte?: string | null;
+  registroPontoFim?: string | null;
 
   // ── Cargo e Lotação (valor atual) ──
   cargoData?: string | null;
@@ -270,6 +280,66 @@ const PREPOSICOES_PT = new Set([
 
 const SIGLAS_SLUG = new Set(["ti", "rh", "serhum", "cfo", "cpd", "gerti", "tj", "tcu"]);
 
+const ACENTOS_PT: Record<string, string> = {
+  comunicacao: "Comunicação",
+  coordenacao: "Coordenação",
+  gestao: "Gestão",
+  licitacoes: "Licitações",
+  administracao: "Administração",
+  operacao: "Operação",
+  operacoes: "Operações",
+  informacao: "Informação",
+  informacoes: "Informações",
+  servico: "Serviço",
+  servicos: "Serviços",
+  juridico: "Jurídico",
+  juridica: "Jurídica",
+  patrimonio: "Patrimônio",
+  manutencao: "Manutenção",
+  orcamento: "Orçamento",
+  execucao: "Execução",
+  fiscalizacao: "Fiscalização",
+  educacao: "Educação",
+  relacoes: "Relações",
+  gerencia: "Gerência",
+  subsecao: "Subseção",
+  secao: "Seção",
+  superintendencia: "Superintendência",
+  presidencia: "Presidência",
+  seguranca: "Segurança",
+  logistica: "Logística",
+  estatistica: "Estatística",
+  memoria: "Memória",
+  tecnico: "Técnico",
+  tecnica: "Técnica",
+  etica: "Ética",
+  producao: "Produção",
+  inspecao: "Inspeção",
+  orientacao: "Orientação",
+  atencao: "Atenção",
+  assessoria: "Assessoria",
+  contratacao: "Contratação",
+  contratacoes: "Contratações",
+  arrecadacao: "Arrecadação",
+  prestacao: "Prestação",
+  tributario: "Tributário",
+  academico: "Acadêmico",
+  saude: "Saúde",
+  ouvidoria: "Ouvidoria",
+  gabinete: "Gabinete"
+};
+
+/** Os nomes de departamento/coordenação vêm do cadastro sem acento: restaura na exibição. */
+export function acentuarPt(texto: string): string {
+  return texto.replace(/[A-Za-zÀ-ÿ]+/g, (w) => {
+    const certo = ACENTOS_PT[w.toLowerCase()];
+    if (!certo) return w;
+    if (w === w.toUpperCase() && w.length > 1) return certo.toUpperCase();
+    if (w[0] === w[0].toLowerCase()) return certo.charAt(0).toLowerCase() + certo.slice(1);
+    return certo;
+  });
+}
+
 export function slugLabel(slug: string): string {
   return slug
     .split("-")
@@ -279,6 +349,7 @@ export function slugLabel(slug: string): string {
       if (i > 0 && PREPOSICOES_PT.has(lower)) return lower;
       return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
     })
+    .map(acentuarPt)
     .join(" ");
 }
 
@@ -464,6 +535,14 @@ export const FORM_VAZIO = {
   nivelCargo: "" as "" | "MEDIO" | "SUPERIOR" | "TECNICO",
   valeTransporte: false,
   registroPontoObrigatorio: null as boolean | null,
+  registroPontoInicio: "",
+  lactante: false,
+  lactanteNascimentoFilho: "",
+  lactanteInicio: "",
+  lactanteDuracao: "" as string | number,
+  lactanteDuracaoUnidade: "MESES",
+  lactanteProrrogadoAte: "",
+  registroPontoFim: "",
 
   // Cargo e Lotação
   cargo: "",
@@ -552,7 +631,19 @@ export function formFromFuncionario(f: Funcionario): FuncionarioFormState {
     isFiscal: f.isFiscal ?? false,
     nivelCargo: f.nivelCargo ?? "",
     valeTransporte: f.valeTransporte ?? false,
-    registroPontoObrigatorio: f.registroPontoObrigatorio ?? null,
+    /* Marcado = exceção ativa hoje ou agendada/encerrada (as datas guardam o período). */
+    registroPontoObrigatorio:
+      f.registroPontoObrigatorio === true || f.registroPontoInicio
+        ? true
+        : (f.registroPontoObrigatorio ?? null),
+    registroPontoInicio: dataOuVazio(f.registroPontoInicio),
+    lactante: f.lactante ?? false,
+    lactanteNascimentoFilho: dataOuVazio(f.lactanteNascimentoFilho),
+    lactanteInicio: dataOuVazio(f.lactanteInicio),
+    lactanteDuracao: f.lactanteDuracao ?? "",
+    lactanteDuracaoUnidade: f.lactanteDuracaoUnidade ?? "MESES",
+    lactanteProrrogadoAte: dataOuVazio(f.lactanteProrrogadoAte),
+    registroPontoFim: dataOuVazio(f.registroPontoFim),
 
     cargo: f.cargo ?? "",
     cargoData: dataOuVazio(f.cargoData),

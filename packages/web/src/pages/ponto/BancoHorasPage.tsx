@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { nomeArquivoRelatorioCiclo, nomeArquivoRelatorioMes } from "../../utils/nomeArquivo";
+import { nomeArquivoFolha, nomeArquivoRelatorioCiclo } from "../../utils/nomeArquivo";
 import { Navigate } from "react-router-dom";
 import { CalendarIcon, ChevronDownIcon, Edit2Icon, DownloadIcon } from "../../components/icons";
 import {
@@ -925,7 +925,7 @@ function CardMesBanco({
 /* ─── Page ─── */
 export function BancoHorasPage() {
   const isMobile = useIsMobile(768);
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const [dados, setDados] = useState<ApiBancoHoras | null>(null);
   const [ciclos, setCiclos] = useState<CicloBancoHoras[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1175,12 +1175,12 @@ export function BancoHorasPage() {
       if (assinatura.status === "CONCLUIDA") {
         await api.download(
           `/ponto/assinaturas/${assinatura.id}/pdf`,
-          nomeArquivoRelatorioMes(mes, ano)
+          nomeArquivoFolha(user?.name, mes, ano)
         );
       } else {
         await api.download(
           `/ponto/assinaturas/rascunho-pdf?mes=${mes}&ano=${ano}`,
-          nomeArquivoRelatorioMes(mes, ano, { rascunho: true })
+          nomeArquivoFolha(user?.name, mes, ano, { rascunho: true })
         );
       }
     } catch (e: unknown) {

@@ -1,3 +1,4 @@
+import { aplicarAdiantamento13, resolverAdiantamento13 } from "../../utils/ferias-adiantamento13";
 import { grupoDoCid, normalizarCid } from "../../utils/cid";
 import { listarCidGrupos } from "../../utils/licenca-db";
 import { mascararNome, registrarDocumentoEmitido } from "../../utils/documentos-emitidos";
@@ -46,22 +47,46 @@ import { DocumentoService } from "../ponto/documento.service";
 import { PontoService } from "../ponto/ponto.service";
 import {
   diasParaPrazo,
+  dispensaDoPeriodo,
+  documentosDoPeriodo,
+  documentosFaltantes,
+  periodosDeFerias,
+  precisaCobrarRh,
   precisaAlertaVencidoRh,
+  type DispensaDocumentos,
   precisaLembrete,
   prazoDocumento,
   validarProrrogacao
 } from "../../utils/ferias-documentos";
+import {
+  chavePeriodo,
+  herdarPeriodos,
+  historicoDe,
+  iniciadosAlterados,
+  pendentesDe,
+  podeMexerNoPeriodo,
+  remontarPeriodos,
+  type PendenteReagendar,
+  type PeriodoCivil
+} from "../../utils/ferias-periodos";
+import { montarLinhaDoTempoFerias } from "../../utils/ferias-linha-do-tempo";
 import { ConfigSolicitacoesService } from "../ponto/config-solicitacoes.service";
 import { resolverCicloBancoHoras } from "../../utils/banco-horas-marco";
 import { toleranciaFechamentoDias } from "../../utils/tolerancia-fechamento";
 import {
   SEM_ALTA_ADMINISTRACAO,
   funcionarioSemRegistroPonto,
+  diaSemObrigacaoPonto,
   periodosSemObrigacaoPonto,
   MSG_SOLICITACAO_APENAS_INFORMATIVA
 } from "../../utils/categoria-jornada";
 import { ensureCategoriaHistorico } from "../../utils/categoria-historico";
-import { periodosCessao } from "../../utils/cessao-historico";
+import { diaEmCessao, periodosCessao } from "../../utils/cessao-historico";
+import {
+  diasDoIntervalo,
+  inconsistenciasDoDia,
+  type DiaInconsistente
+} from "../../utils/inconsistencias-ponto";
 import { calcHorasTrabalhadasMinutos } from "../../utils/calc-horas-trabalhadas";
 import { observacaoForcaSemIntervalo } from "../../utils/turno-entrada";
 import { codigoCienciaGestorExibido } from "../../utils/assinatura-codigo";
@@ -152,15 +177,38 @@ export interface DocumentoFeriasEntrada {
   mimeType?: string;
 }
 
-/** Entrada do RH para agendar/alterar férias (Auditoria → Funcionário → Férias). */
+/** Entrada do RH para agendar/alterar férias (Auditoria → Funcionários → Ver detalhes → Férias). */
 export interface FeriasRhEntrada {
   cicloNumero?: number;
   periodos: Array<{ inicio: string; fim: string }>;
   diasVendidos?: number;
-  /** Adiantar a 1ª parcela do 13º junto às férias (opcional; ausente = não informado). */
+  /** Período em que a 1ª parcela do 13º é adiantada (um só, entre 01/01 e 21/05; ausente = nenhum). */
+  adiantamento13Periodo?: { inicio: string; fim: string } | null;
+  /** Legado: só `false` ("não") é aceito; `true` exige o período. */
   adiantamento13?: boolean;
   justificativa: string;
   ignorarVedacao?: boolean;
+  /** Obrigatória quando há período já iniciado/passado: documentos formalizados por outros meios. */
+  observacaoDocumentos?: string;
+}
+
+/**
+ * A correção de ponto lançada pelo RH foi feita por esta pessoa? Pelo id gravado no pedido; nos
+ * pedidos antigos, que guardam só o nome, pelo nome.
+ */
+export function correcaoLancadaPor(
+  metadados: unknown,
+  user: { id: string; name?: string | null } | null | undefined
+): boolean {
+  if (!user) return false;
+  const m = (metadados ?? {}) as {
+    criadoPeloRH?: boolean;
+    criadoPorUserId?: string | null;
+    criadoPorNome?: string;
+  };
+  if (!m.criadoPeloRH) return false;
+  if (m.criadoPorUserId) return m.criadoPorUserId === user.id;
+  return !!m.criadoPorNome && !!user.name && m.criadoPorNome === user.name;
 }
 
 @Injectable()
@@ -1646,6 +1694,134 @@ export class AuditoriaService {
     return null;
   }
 
+  /**
+   * Dias com inconsistência de ponto por funcionário, até ontem (hoje ainda está em andamento).
+   * Consultas em lote: não calcula horas.
+   */
+  private async inconsistenciasDosFuncionarios(
+    funcionarios: Array<{
+      id: string;
+      userId: string;
+      categoria: string;
+      isManager: boolean;
+      isFiscal: boolean;
+      registroPontoObrigatorio: boolean | null;
+      pontoObrigatorioDesde: Date | null;
+      dataAdmissao: Date | null;
+      dataDesligamento: Date | null;
+    }>,
+    registros: Map<string, Map<string, { tipo: string }[]>>,
+    inicio: string,
+    fim: string
+  ): Promise<Map<string, DiaInconsistente[]>> {
+    const ontem = somarDiasIso(hojeBrasiliaISO(), -1);
+    const dias = diasDoIntervalo(inicio, fim < ontem ? fim : ontem);
+    const resultado = new Map<string, DiaInconsistente[]>();
+    if (!dias.length || !funcionarios.length) return resultado;
+    const ids = funcionarios.map((f) => f.id);
+    const de = intervaloDiaBrasilia(dias[0]).inicio;
+    const ate = intervaloDiaBrasilia(dias[dias.length - 1]).fim;
+    const colunas = intervaloColunaDate(dias[0], dias[dias.length - 1]);
+    const [cfg, feriados, afastamentos, categorias, cessoes, usuarios] = await Promise.all([
+      this.prisma.configuracaoSistema.findUnique({
+        where: { id: "singleton" },
+        select: { diasUteis: true }
+      }),
+      this.prisma.feriadoConfig.findMany({
+        where: { data: { gte: colunas.inicio, lte: colunas.fim } },
+        select: { data: true, marcoHorario: true }
+      }),
+      this.prisma.afastamento.findMany({
+        where: { funcionarioId: { in: ids }, dataInicio: { lte: ate }, dataFim: { gte: de } },
+        select: {
+          funcionarioId: true,
+          dataInicio: true,
+          dataFim: true,
+          horarioInicio: true,
+          horarioFim: true
+        }
+      }),
+      this.prisma.funcionarioCategoriaHistorico.findMany({
+        where: { funcionarioId: { in: ids } },
+        orderBy: { vigenciaDesde: "asc" }
+      }),
+      this.prisma.funcionarioCessaoHistorico.findMany({
+        where: { funcionarioId: { in: ids } }
+      }),
+      this.prisma.user.findMany({
+        where: { id: { in: funcionarios.map((f) => f.userId) } },
+        select: { id: true, primeiroLoginEm: true }
+      })
+    ]);
+    const uteis: boolean[] = JSON.parse(cfg?.diasUteis ?? "[false,true,true,true,true,true,false]");
+    const feriadoInteiro = new Set(
+      feriados.filter((f) => !f.marcoHorario).map((f) => dataCivilISO(f.data))
+    );
+    const login = new Map(usuarios.map((u) => [u.id, u]));
+    const agrupar = <T extends { funcionarioId: string }>(lista: T[]) => {
+      const m = new Map<string, T[]>();
+      for (const item of lista) {
+        m.set(item.funcionarioId, [...(m.get(item.funcionarioId) ?? []), item]);
+      }
+      return m;
+    };
+    const afastPorFunc = agrupar(afastamentos);
+    const catPorFunc = agrupar(categorias);
+    const cessaoPorFunc = agrupar(cessoes);
+
+    for (const f of funcionarios) {
+      const inicioAtividades = inicioAtividadesUsuario(login.get(f.userId));
+      const admissao = f.dataAdmissao ? dataCivilISO(f.dataAdmissao) : "";
+      const desligamento = f.dataDesligamento ? dataCivilISO(f.dataDesligamento) : "9999-12-31";
+      const historico = (catPorFunc.get(f.id) ?? []).map((r) => ({
+        categoria: r.categoria,
+        isManager: r.isManager,
+        isFiscal: r.isFiscal ?? false,
+        registroPontoObrigatorio: r.registroPontoObrigatorio ?? null,
+        vigenciaDesde: dataCivilISO(r.vigenciaDesde),
+        vigenciaAte: r.vigenciaAte ? dataCivilISO(r.vigenciaAte) : null
+      }));
+      const cedido = (cessaoPorFunc.get(f.id) ?? []).map((c) => ({
+        inicio: dataCivilISO(c.inicio),
+        fim: c.fim ? dataCivilISO(c.fim) : null
+      }));
+      const afast = (afastPorFunc.get(f.id) ?? []).map((a) => ({
+        inicio: dataBrasiliaISO(a.dataInicio),
+        fim: dataBrasiliaISO(a.dataFim),
+        parcial: isAfastamentoParcial(a)
+      }));
+      const opcoes = {
+        historico,
+        categoriaAtual: f.categoria,
+        isManagerAtual: f.isManager,
+        isFiscalAtual: f.isFiscal,
+        registroPontoObrigatorioAtual: f.registroPontoObrigatorio,
+        pontoObrigatorioDesde: f.pontoObrigatorioDesde
+          ? dataCivilISO(f.pontoObrigatorioDesde)
+          : null
+      };
+      const lista: DiaInconsistente[] = [];
+      for (const dia of dias) {
+        if (dia < inicioAtividades || dia < admissao || dia > desligamento) continue;
+        const doDia = afast.filter((a) => dia >= a.inicio && dia <= a.fim);
+        const diaSemana = new Date(`${dia}T12:00:00Z`).getUTCDay();
+        const motivos = inconsistenciasDoDia(
+          (registros.get(f.id)?.get(dia) ?? []).map((r) => r.tipo),
+          {
+            obrigado: !diaSemObrigacaoPonto(dia, opcoes) && !diaEmCessao(dia, cedido),
+            esperado:
+              uteis[diaSemana] && !feriadoInteiro.has(dia) && !doDia.some((a) => !a.parcial),
+            parcial: doDia.some((a) => a.parcial)
+          }
+        );
+        /* Dia de afastamento integral: registro avulso não vira pendência. */
+        if (motivos.length && !doDia.some((a) => !a.parcial)) lista.push({ dia, motivos });
+      }
+      resultado.set(f.id, lista);
+    }
+    return resultado;
+  }
+
   async getFuncionarios(filtros: {
     busca?: string;
     gerenciaId?: string;
@@ -1656,8 +1832,8 @@ export class AuditoriaService {
     dataFim?: string;
     statusPonto?: "presente" | "ausente";
   }) {
-    const where: Record<string, unknown> = {};
-    if (filtros.ativo !== undefined) where.ativo = filtros.ativo;
+    /* Funcionário desativado na Gestão não aparece nas listas da Auditoria (o filtro `ativo` é ignorado). */
+    const where: Record<string, unknown> = { ativo: true };
     if (filtros.gerenciaId) where.gerenciaId = filtros.gerenciaId;
     if (filtros.busca) {
       where.OR = [
@@ -1766,6 +1942,13 @@ export class AuditoriaService {
       pendentes.map((p) => [p.funcionarioId, p._count._all] as [string, number])
     );
 
+    const inconsistencias = await this.inconsistenciasDosFuncionarios(
+      funcionarios,
+      registrosPorFunc,
+      dataBrasiliaISO(inicioPeriodo),
+      dataBrasiliaISO(fimPeriodo)
+    );
+
     const resultado = funcionarios.map((f) => {
       const periodo = periodosMap.get(f.id) ?? null;
       const porDia = registrosPorFunc.get(f.id) ?? new Map();
@@ -1838,7 +2021,8 @@ export class AuditoriaService {
           status: periodo?.status ?? "ABERTO"
         },
         ultimoRegistro: ultimo,
-        solicitacoesPendentes: pendentesMap.get(f.id) ?? 0
+        solicitacoesPendentes: pendentesMap.get(f.id) ?? 0,
+        inconsistencias: inconsistencias.get(f.id) ?? []
       };
     });
 
@@ -1888,9 +2072,10 @@ export class AuditoriaService {
         ...(filtros.dataFim ? { lte: new Date(filtros.dataFim + "T23:59:59") } : {})
       };
     }
-    if (filtros.gerenciaId) {
-      where.funcionario = { gerenciaId: filtros.gerenciaId };
-    }
+    where.funcionario = {
+      ...(filtros.funcionarioId ? {} : { ativo: true }),
+      ...(filtros.gerenciaId ? { gerenciaId: filtros.gerenciaId } : {})
+    };
 
     const [total, registros] = await Promise.all([
       this.prisma.registroPonto.count({ where }),
@@ -1963,6 +2148,11 @@ export class AuditoriaService {
           jornadaHorasDia: true,
           jornadaPeriodoDesde: true,
           jornadaPeriodoAssociadoEm: true,
+          lactante: true,
+          lactanteInicio: true,
+          lactanteDuracao: true,
+          lactanteDuracaoUnidade: true,
+          lactanteProrrogadoAte: true,
           jornadaPeriodo: {
             select: {
               jornadaDiariaMin: true,
@@ -1983,6 +2173,7 @@ export class AuditoriaService {
       this.prisma.configuracaoSistema.findUnique({
         where: { id: "singleton" },
         select: {
+          lactanteMinutosDia: true,
           horaEntrada: true,
           horaSaida: true,
           almocoMinMin: true,
@@ -2041,7 +2232,8 @@ export class AuditoriaService {
         configuracaoToleranciaEntradaMin: cfgJornada?.toleranciaEntradaMin ?? null,
         configuracaoToleranciaSaidaMin: cfgJornada?.toleranciaSaidaMin ?? null,
         configuracaoToleranciaCalculoMin: cfgJornada?.toleranciaCalculoMin ?? null,
-        configuracaoHoraExtraLimiteAuto: cfgJornada?.horaExtraLimiteAuto ?? null
+        configuracaoHoraExtraLimiteAuto: cfgJornada?.horaExtraLimiteAuto ?? null,
+        configuracaoLactanteMinutosDia: cfgJornada?.lactanteMinutosDia ?? null
       }),
       atestadoTempoRetornoMin: cfgSolicitacoes.atestadoTempoRetornoMin,
       atestadoTempoIdaMin: cfgSolicitacoes.atestadoTempoIdaMin
@@ -2150,9 +2342,11 @@ export class AuditoriaService {
         ...(filtros.dataFim ? { lte: new Date(filtros.dataFim + "T23:59:59") } : {})
       };
     }
-    if (filtros.gerenciaId) {
-      where.funcionario = { gerenciaId: filtros.gerenciaId };
-    }
+    /* Funcionário desativado na Gestão não aparece nas listas (exceto na consulta de um funcionário específico). */
+    where.funcionario = {
+      ...(filtros.funcionarioId ? {} : { ativo: true }),
+      ...(filtros.gerenciaId ? { gerenciaId: filtros.gerenciaId } : {})
+    };
 
     const busca = (filtros.busca ?? "").trim();
     const porNome = filtros.ordem === "nome";
@@ -2762,7 +2956,7 @@ export class AuditoriaService {
         aceite: {
           por: aceitePor,
           decisao,
-          nome: user?.name ?? (aceitePor === "GERENTE_RH" ? "Gerente de RH" : "Chefe"),
+          nome: user?.name ?? (aceitePor === "GERENTE_RH" ? "Chefe de RH" : "Chefe"),
           em: agora.toISOString(),
           observacao: observacao ?? ""
         }
@@ -2773,7 +2967,7 @@ export class AuditoriaService {
       });
       if (r.count === 0) {
         throw new BadRequestException(
-          "Esta solicitação já foi decidida pelo chefe ou pelo Gerente de RH."
+          "Esta solicitação já foi decidida pelo chefe ou pelo Chefe de RH."
         );
       }
       resolvida = await this.prisma.solicitacao.findUniqueOrThrow({
@@ -2784,11 +2978,9 @@ export class AuditoriaService {
         this.notificarChefeAceiteGerenteRh(
           solicitacao.funcionarioId,
           resolvida.funcionario.user?.name ?? "Funcionário",
-          user?.name ?? "Gerente de RH",
+          user?.name ?? "Chefe de RH",
           decisao
-        ).catch((e) =>
-          this.logger.error(`Falha ao avisar o chefe do aceite do Gerente de RH: ${e}`)
-        );
+        ).catch((e) => this.logger.error(`Falha ao avisar o chefe do aceite do Chefe de RH: ${e}`));
       }
     } else {
       resolvida = await this.prisma.solicitacao.update({
@@ -2896,8 +3088,11 @@ export class AuditoriaService {
       const metadados = solicitacao.metadados as Record<string, unknown> | null;
       /* Férias: a aprovação acontece quando o funcionário assina o Aviso. O RH só aprova aqui o que ficou no
          fluxo antigo (tudo já assinado antes da mudança). */
+      /* 1º período dispensado (já iniciado, formalizado por outros meios): não há Aviso a assinar. */
+      const feriasSemAviso = solicitacao.tipo === "FERIAS" && !!dispensaDoPeriodo(metadados, 1);
       if (
         solicitacao.tipo === "FERIAS" &&
+        !feriasSemAviso &&
         !metadados?.assinaturaFerias &&
         !solicitacao.documentoRetornoUrl
       ) {
@@ -2918,7 +3113,9 @@ export class AuditoriaService {
       const docsFerias = Array.isArray(metadados?.documentosFerias)
         ? (metadados!.documentosFerias as Array<{ tipo?: string }>)
         : null;
-      if (solicitacao.tipo === "FERIAS" && docsFerias) {
+      if (feriasSemAviso) {
+        /* Nada a exigir: os documentos deste período foram formalizados por outros meios. */
+      } else if (solicitacao.tipo === "FERIAS" && docsFerias) {
         /* Fluxo atual: Aviso + Recibo enviados pelo RH e assinados pelo funcionário. */
         if (
           !docsFerias.some((d) => d.tipo === "AVISO") ||
@@ -3124,6 +3321,12 @@ export class AuditoriaService {
       );
     }
 
+    if (dispensaDoPeriodo(solicitacao.metadados as Record<string, unknown> | null, 1)) {
+      throw new BadRequestException(
+        "Os documentos do 1º período estão dispensados (formalizados por outros meios)."
+      );
+    }
+
     const docsEntrada: DocumentoFeriasEntrada[] = Array.isArray(entrada.documentos)
       ? entrada.documentos.filter((d) => typeof d?.arquivoBase64 === "string" && d.arquivoBase64)
       : entrada.folhaBase64
@@ -3204,7 +3407,7 @@ export class AuditoriaService {
               "DOCUMENTO_RETORNO_PENDENTE",
               "Assine os documentos das suas férias",
               `O RH enviou ${lista} para a sua assinatura.\n\n` +
-                "Assine pelo sistema em Solicitações → Férias ou em Minhas Requisições do RH. " +
+                "Assine pelo sistema em Solicitações → aba Férias ou em Minhas Requisições do RH (pela página Início). " +
                 "A aprovação das férias depende da sua assinatura.",
               [dest]
             )
@@ -3231,8 +3434,8 @@ export class AuditoriaService {
     const verbo = decisao === "APROVAR" ? "aceitou" : "recusou";
     await this.notificacaoService.dispararEvento(
       "FERIAS_RH",
-      `Férias de ${funcNome}: ${verbo} pelo Gerente de RH`,
-      `${gerenteNome} (Gerente de RH) ${verbo} as férias de ${funcNome} programadas pelo RH, no lugar da sua análise. ` +
+      `Férias de ${funcNome}: ${verbo} pelo Chefe de RH`,
+      `${gerenteNome} (Chefe de RH) ${verbo} as férias de ${funcNome} programadas pelo RH, no lugar da sua análise. ` +
         "A solicitação segue o fluxo e não precisa mais da sua decisão.",
       [chefe]
     );
@@ -3283,19 +3486,26 @@ export class AuditoriaService {
       )
     ) {
       throw new BadRequestException(
-        "Os documentos de férias só podem ser enviados depois do aceite do chefe (ou do Gerente de RH)."
+        "Os documentos de férias só podem ser enviados depois do aceite do chefe (ou do Chefe de RH)."
       );
     }
     if (typeof entrada?.arquivoBase64 !== "string" || !entrada.arquivoBase64) {
       throw new BadRequestException("Anexe o arquivo do documento (PDF, JPG ou PNG).");
     }
     const tipo = ["AVISO", "RECIBO", "OUTROS"].includes(entrada.tipo) ? entrada.tipo : "OUTROS";
-    if (tipo === "AVISO" && solicitacao.status === "APROVADA") {
+    const meta = (solicitacao.metadados ?? {}) as Record<string, unknown>;
+    if (tipo !== "OUTROS" && dispensaDoPeriodo(meta, 1)) {
+      throw new BadRequestException(
+        "Os documentos do 1º período estão dispensados (formalizados por outros meios)."
+      );
+    }
+    /* Férias aprovadas pelo fluxo não recebem novo Aviso; só as aprovadas direto pelo RH
+       (consolidação), para um período futuro. */
+    if (tipo === "AVISO" && solicitacao.status === "APROVADA" && !meta.aprovadaSemFluxo) {
       throw new BadRequestException(
         "O Aviso de Férias já foi assinado e as férias estão aprovadas."
       );
     }
-    const meta = (solicitacao.metadados ?? {}) as Record<string, unknown>;
     const docs = (Array.isArray(meta.documentosFerias) ? meta.documentosFerias : []) as Array<
       Record<string, unknown>
     >;
@@ -3370,7 +3580,7 @@ export class AuditoriaService {
               "DOCUMENTO_RETORNO_PENDENTE",
               `Assine o ${rotulo} das suas férias`,
               `O RH enviou o ${rotulo} para a sua assinatura.${textoPrazo}\n\n` +
-                "Assine pelo sistema em Solicitações → Férias ou em Minhas Requisições do RH." +
+                "Assine pelo sistema em Solicitações → aba Férias ou em Minhas Requisições do RH (pela página Início)." +
                 (tipo === "AVISO" ? " As férias são aprovadas com a assinatura do Aviso." : ""),
               [dest]
             )
@@ -3488,8 +3698,8 @@ export class AuditoriaService {
               "DOCUMENTO_RETORNO_PENDENTE",
               `Prazo prorrogado: ${rotuloDoc}${sufixo}`,
               `O RH prorrogou o prazo para você assinar o ${rotuloDoc}${sufixo} das suas férias. ` +
-                `Novo prazo: ${fmtDataBr(novoPrazo)}.\n\nAssine pelo sistema em Solicitações → Férias ` +
-                "ou em Minhas Requisições do RH.",
+                `Novo prazo: ${fmtDataBr(novoPrazo)}.\n\nAssine pelo sistema em Solicitações → aba Férias ` +
+                "ou em Minhas Requisições do RH (pela página Início).",
               [dest]
             )
           : undefined
@@ -3500,7 +3710,7 @@ export class AuditoriaService {
 
   /* ─── Férias divididas: Aviso e Recibo do 2º e 3º período ─── */
 
-  /** Férias aprovadas com período futuro (2º/3º) que ainda não teve a rodada concluída. */
+  /** Férias aprovadas com período que ainda exige Aviso/Recibo (não dispensado, não concluído). */
   async listarRodadasFeriasPendentes() {
     const hoje = hojeBrasiliaISO();
     const cfg = await this.configSolicitacoesService.getConfig();
@@ -3514,6 +3724,8 @@ export class AuditoriaService {
         id: true,
         funcionarioId: true,
         metadados: true,
+        guiaMedicoUrl: true,
+        documentoRetornoUrl: true,
         funcionario: { select: { matricula: true, user: { select: { name: true } } } }
       },
       orderBy: { createdAt: "asc" }
@@ -3541,9 +3753,15 @@ export class AuditoriaService {
     for (const s of sols) {
       const meta = (s.metadados ?? {}) as Record<string, unknown>;
       const rodadas = rodadasDe(meta);
-      for (const p of periodosComRodada(meta, hoje)) {
-        const r = rodadas[String(p.ordem)];
-        if (r?.situacao === "CONCLUIDA") continue;
+      for (const p of periodosDeFerias(meta)) {
+        if (dispensaDoPeriodo(meta, p.ordem)) continue;
+        const docs = documentosDoPeriodo<DocumentoRodadaFerias>(meta, p.ordem);
+        /* Aprovação antiga (folha única/retorno assinado): o 1º período já está resolvido. */
+        if (p.ordem === 1 && !docs.length && (s.documentoRetornoUrl || s.guiaMedicoUrl)) continue;
+        const situacao = !docs.length ? "PENDENTE_RH" : situacaoDaRodada(docs);
+        if (situacao === "CONCLUIDA" || rodadas[String(p.ordem)]?.situacao === "CONCLUIDA")
+          continue;
+        if (p.fim < hoje) continue;
         const diasParaInicio = diasCorridos(hoje, p.inicio) - 1;
         linhas.push({
           solicitacaoId: s.id,
@@ -3555,8 +3773,8 @@ export class AuditoriaService {
           fim: p.fim,
           diasParaInicio,
           noPrazo: diasParaInicio <= cfg.feriasRodadaAvisoDias,
-          situacao: r?.situacao ?? "PENDENTE_RH",
-          documentos: (r?.documentos ?? []).map((d) => ({
+          situacao,
+          documentos: docs.map((d) => ({
             tipo: d.tipo,
             rotulo: d.rotulo,
             url: d.url,
@@ -3588,10 +3806,10 @@ export class AuditoriaService {
       throw new BadRequestException("Só férias aprovadas têm rodadas de Aviso e Recibo.");
     }
     const meta = (solicitacao.metadados ?? {}) as Record<string, unknown>;
-    const periodo = periodosComRodada(meta, hojeBrasiliaISO()).find((p) => p.ordem === ordem);
+    const periodo = periodosComRodada(meta).find((p) => p.ordem === ordem);
     if (!periodo) {
       throw new BadRequestException(
-        "Este período não existe, é o 1º (já tem seus documentos) ou já começou."
+        "Este período não existe, é o 1º (envie pelos documentos de férias) ou está dispensado."
       );
     }
     const atual = rodadasDe(meta)[String(ordem)];
@@ -3660,7 +3878,7 @@ export class AuditoriaService {
               `Assine os documentos do ${ordem}º período das suas férias`,
               `O RH enviou ${lista} do ${ordem}º período de férias ` +
                 `(${fmtDataBr(periodo.inicio)} a ${fmtDataBr(periodo.fim)}) para a sua assinatura.\n\n` +
-                "Assine pelo sistema em Solicitações → Férias ou em Minhas Requisições do RH.",
+                "Assine pelo sistema em Solicitações → aba Férias ou em Minhas Requisições do RH (pela página Início).",
               [dest]
             )
           : undefined
@@ -3687,10 +3905,10 @@ export class AuditoriaService {
       throw new BadRequestException("Só férias aprovadas têm rodadas de Aviso e Recibo.");
     }
     const meta = (solicitacao.metadados ?? {}) as Record<string, unknown>;
-    const periodo = periodosComRodada(meta, hojeBrasiliaISO()).find((p) => p.ordem === ordem);
+    const periodo = periodosComRodada(meta).find((p) => p.ordem === ordem);
     if (!periodo) {
       throw new BadRequestException(
-        "Este período não existe, é o 1º (já tem seus documentos) ou já começou."
+        "Este período não existe, é o 1º (envie pelos documentos de férias) ou está dispensado."
       );
     }
     if (typeof entrada?.arquivoBase64 !== "string" || !entrada.arquivoBase64) {
@@ -3762,7 +3980,7 @@ export class AuditoriaService {
               `O RH enviou o ${rotulo} do ${ordem}º período de férias ` +
                 `(${fmtDataBr(periodo.inicio)} a ${fmtDataBr(periodo.fim)}) para a sua assinatura.` +
                 (prazo ? ` Prazo: ${fmtDataBr(prazo)}.` : "") +
-                "\n\nAssine pelo sistema em Solicitações → Férias ou em Minhas Requisições do RH.",
+                "\n\nAssine pelo sistema em Solicitações → aba Férias ou em Minhas Requisições do RH (pela página Início).",
               [dest]
             )
           : undefined
@@ -3771,51 +3989,127 @@ export class AuditoriaService {
     return atualizada;
   }
 
-  /** Todo dia: avisa o RH dos períodos futuros que já entraram na janela do Aviso/Recibo. */
+  /**
+   * Todo dia, para cada período não dispensado das férias: (1) ao entrar na janela, funcionário e chefe
+   * recebem o aviso do período; (2) faltando Aviso e/ou Recibo, o RH é lembrado de anexar — semanal,
+   * diário nos últimos 4 dias do prazo, e semanal depois de vencido. Períodos terminados há mais de
+   * 60 dias são ignorados (histórico).
+   */
   @Cron("40 7 * * *", { timeZone: "America/Sao_Paulo" })
   async avisarRodadasFeriasPendentes() {
     try {
-      const pend = (await this.listarRodadasFeriasPendentes()).filter(
-        (r) => r.noPrazo && r.situacao === "PENDENTE_RH"
-      );
-      if (!pend.length) return;
-      const rh = await this.notificacaoService.getUsuariosRh();
-      for (const r of pend) {
-        const sol = await this.prisma.solicitacao.findUnique({
-          where: { id: r.solicitacaoId },
-          select: { metadados: true }
-        });
-        const meta = (sol?.metadados ?? {}) as Record<string, unknown>;
-        const atual = rodadasDe(meta)[String(r.ordem)];
-        if (atual?.avisoRhEm) continue;
-        if (rh.length) {
-          await this.notificacaoService.dispararEvento(
-            "FERIAS_RODADA_PENDENTE_RH",
-            `Aviso e Recibo pendentes — ${r.funcionarioNome}`,
-            `O ${r.ordem}º período de férias de ${r.funcionarioNome} começa em ` +
-              `${fmtDataBr(r.inicio)} (${r.diasParaInicio} dia(s)). Envie o Aviso e o Recibo ` +
-              "em Aprovações → Rodadas de férias.",
-            rh
-          );
+      const hoje = hojeBrasiliaISO();
+      const janela = (await this.configSolicitacoesService.getConfig()).feriasRodadaAvisoDias;
+      const corte = somarDiasIso(hoje, -60);
+      const sols = await this.prisma.solicitacao.findMany({
+        where: {
+          tipo: "FERIAS",
+          status: { in: ["AGUARDANDO_RH", "AGUARDANDO_DOCUMENTO_FUNCIONARIO", "APROVADA"] },
+          dataFim: { gte: new Date(`${corte}T00:00:00-03:00`) },
+          funcionario: { ativo: true }
+        },
+        select: {
+          id: true,
+          funcionarioId: true,
+          status: true,
+          metadados: true,
+          guiaMedicoUrl: true,
+          documentoRetornoUrl: true,
+          funcionario: { select: { user: { select: { name: true } } } }
         }
-        await this.prisma.solicitacao.update({
-          where: { id: r.solicitacaoId },
-          data: {
-            metadados: {
-              ...meta,
-              rodadasFerias: {
-                ...rodadasDe(meta),
-                [String(r.ordem)]: {
-                  ...(atual ?? { ordem: r.ordem, inicio: r.inicio, fim: r.fim }),
-                  avisoRhEm: new Date().toISOString()
-                }
-              }
-            } as unknown as Prisma.InputJsonValue
+      });
+      if (!sols.length) return;
+      const rh = await this.notificacaoService.getUsuariosRh();
+      type Controle = { avisoPeriodoEm?: string; ultimoLembreteRhEm?: string };
+      for (const s of sols) {
+        const meta = (s.metadados ?? {}) as Record<string, unknown>;
+        const nome = s.funcionario?.user?.name ?? "Funcionário";
+        const controle = {
+          ...((meta.controlePeriodos as Record<string, Controle> | undefined) ?? {})
+        };
+        let mudou = false;
+        const periodos = periodosDeFerias(meta);
+        for (const p of periodos) {
+          if (p.fim < corte || dispensaDoPeriodo(meta, p.ordem)) continue;
+          /* Antes da aprovação só o 1º período pode receber documentos. */
+          if (s.status !== "APROVADA" && p.ordem !== 1) continue;
+          const chave = String(p.ordem);
+          const c: Controle = { ...(controle[chave] ?? {}) };
+          const naJanela = hoje >= somarDiasIso(p.inicio, -janela);
+          const rotuloPeriodo = `${p.ordem}º período (${fmtDataBr(p.inicio)} a ${fmtDataBr(p.fim)})`;
+
+          if (s.status === "APROVADA" && naJanela && p.inicio >= hoje && !c.avisoPeriodoEm) {
+            const [dest, chefe] = await Promise.all([
+              this.notificacaoService.getFuncionarioDestinatario(s.funcionarioId),
+              this.notificacaoService.getGestorDoFuncionario(s.funcionarioId)
+            ]);
+            const para = [dest, chefe].filter((x): x is NonNullable<typeof x> => !!x);
+            if (para.length) {
+              await this.notificacaoService.dispararEvento(
+                "FERIAS_RH",
+                `Férias de ${nome}: ${p.ordem}º período se aproxima`,
+                `O ${rotuloPeriodo} das férias de ${nome} começa em ${fmtDataBr(p.inicio)} ` +
+                  "(apenas informativo). O Aviso e o Recibo de Férias deste período são " +
+                  "enviados pelo RH para assinatura no sistema.",
+                para
+              );
+            }
+            c.avisoPeriodoEm = new Date().toISOString();
+            mudou = true;
           }
-        });
+
+          const legadoResolvido =
+            p.ordem === 1 &&
+            !Array.isArray(meta.documentosFerias) &&
+            !!(s.documentoRetornoUrl || s.guiaMedicoUrl);
+          const faltam = legadoResolvido ? [] : documentosFaltantes(meta, p);
+          const antigo = rodadasDe(meta)[chave]?.avisoRhEm;
+          const ultimo = c.ultimoLembreteRhEm ?? antigo;
+          const prazo = faltam.map((f) => f.prazo).sort()[0];
+          if (
+            prazo &&
+            rh.length &&
+            precisaCobrarRh(
+              ultimo ? dataCivilISO(new Date(ultimo)) : null,
+              prazo,
+              p.inicio,
+              hoje,
+              janela
+            )
+          ) {
+            const lista = faltam
+              .map(
+                (f) =>
+                  `• ${f.tipo === "AVISO" ? "Aviso de Férias" : "Recibo de Férias"} — prazo ` +
+                  `${fmtDataBr(f.prazo)}${f.prazo < hoje ? " (VENCIDO)" : ""}`
+              )
+              .join("\n");
+            await this.notificacaoService.dispararEvento(
+              "FERIAS_RODADA_PENDENTE_RH",
+              `Anexar documentos de férias — ${nome} (${p.ordem}º de ${periodos.length})`,
+              `Falta anexar e enviar para assinatura, no ${rotuloPeriodo} de ${nome}:\n${lista}\n\n` +
+                "Envie em Aprovações → Férias ou em Auditoria → Funcionários → Ver detalhes → Férias.",
+              rh
+            );
+            c.ultimoLembreteRhEm = new Date().toISOString();
+            mudou = true;
+          }
+          controle[chave] = c;
+        }
+        if (mudou) {
+          await this.prisma.solicitacao.update({
+            where: { id: s.id },
+            data: {
+              metadados: {
+                ...meta,
+                controlePeriodos: controle
+              } as unknown as Prisma.InputJsonValue
+            }
+          });
+        }
       }
     } catch (e) {
-      this.logger.error(`Falha ao avisar rodadas de férias pendentes: ${(e as Error).message}`);
+      this.logger.error(`Falha ao avisar documentos de férias pendentes: ${(e as Error).message}`);
     }
   }
 
@@ -3864,7 +4158,7 @@ export class AuditoriaService {
               "FERIAS_DOCUMENTO_ASSINAR",
               "Documento de férias pendente de assinatura",
               `Você tem documento(s) de férias aguardando a sua assinatura:\n${linhas}\n\n` +
-                "Assine pelo sistema em Solicitações → Férias ou em Minhas Requisições do RH. " +
+                "Assine pelo sistema em Solicitações → aba Férias ou em Minhas Requisições do RH (pela página Início). " +
                 "O Aviso de Férias deve ser assinado até o 1º dia de gozo; o Recibo, até o fim do mês do término do gozo.",
               [dest]
             );
@@ -3881,7 +4175,7 @@ export class AuditoriaService {
             "FERIAS_DOCUMENTO_VENCIDO",
             `Documento de férias vencido — ${nome}`,
             `O prazo de assinatura venceu para ${nome}:\n${linhas}\n\n` +
-              "Verifique em Auditoria → Funcionário → Férias (reagendar, alterar ou reenviar).",
+              "Verifique em Auditoria → Funcionários → Ver detalhes → Férias (reagendar, alterar ou reenviar).",
             rh
           );
         }
@@ -3941,11 +4235,12 @@ export class AuditoriaService {
     const principal = Array.isArray(meta.documentosFerias)
       ? (meta.documentosFerias as Array<Record<string, unknown>>)
       : [];
-    const novoPrincipal = marcar(principal, periodos[0]);
+    const novoPrincipal = dispensaDoPeriodo(meta, 1) ? principal : marcar(principal, periodos[0]);
     const rodadas = rodadasDe(meta);
     const novasRodadas: Record<string, RodadaFeriasMeta> = { ...rodadas };
     for (const [ordem, r] of Object.entries(rodadas)) {
       if (r.situacao === "CONCLUIDA" || !r.documentos?.length) continue;
+      if (dispensaDoPeriodo(meta, Number(ordem))) continue;
       const per = periodos.find((p) => p.ordem === Number(ordem)) ?? {
         ordem: Number(ordem),
         inicio: r.inicio,
@@ -4050,6 +4345,7 @@ export class AuditoriaService {
         apenasInformativo,
         metadados: {
           criadoPeloRH: true,
+          criadoPorUserId: user?.id ?? null,
           criadoPorNome: user?.name ?? keycloakSub,
           correcoesDia: body.correcoes
         }
@@ -4067,25 +4363,31 @@ export class AuditoriaService {
 
     if (sol.status !== "AGUARDANDO_GESTOR_RH") {
       throw new BadRequestException(
-        "Esta solicitação não está aguardando aprovação do Gerente de RH."
+        "Esta solicitação não está aguardando aprovação do Chefe de RH."
       );
     }
 
     const user = await this.prisma.user.findFirst({ where: { externalId: keycloakSub } });
     await this.assertNaoEhAutoaprovacao(sol.funcionarioId, user?.id);
+    /* Quem lançou a correção não a aprova nem a rejeita: a decisão é de outra pessoa. */
+    if (correcaoLancadaPor(sol.metadados, user)) {
+      throw new ForbiddenException(
+        "Você lançou esta correção e não pode decidir sobre ela. Outro Chefe do RH ou administrador do ponto deve aprovar ou rejeitar."
+      );
+    }
 
     const agora = new Date();
     const dataFormatada = agora.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
     const meta = (sol.metadados ?? {}) as Record<string, unknown>;
     const criadoPorNome = (meta.criadoPorNome as string) ?? "RH";
-    const marker = `Modificado pelo RH (${criadoPorNome}) em ${dataFormatada} — aprovado pelo Gerente de RH`;
+    const marker = `Modificado pelo RH (${criadoPorNome}) em ${dataFormatada} — aprovado pelo Chefe de RH`;
 
     if (decisao === "REJEITAR") {
       return this.prisma.solicitacao.update({
         where: { id },
         data: {
           status: "REJEITADA_RH",
-          rhObservacao: observacao || "Correção rejeitada pelo Gerente de RH.",
+          rhObservacao: observacao || "Correção rejeitada pelo Chefe de RH.",
           rhResolvidoEm: agora,
           rhUserId: user?.id
         }
@@ -4171,6 +4473,64 @@ export class AuditoriaService {
     });
   }
 
+  /**
+   * Abono Parcial: confere o saldo positivo, debita-o criando uma liberação (aparece no extrato)
+   * e deixa o abono consumindo esse tempo como qualquer abono com tempo liberado.
+   */
+  private async converterAbonoParcialEmCredito(
+    solicitacaoId: string,
+    funcionarioId: string,
+    meta: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const ap = meta.abonoParcial as {
+      minutosTotal?: number;
+      dias?: Array<{ data: string; minutos: number }>;
+    };
+    const minutos = Math.round(Number(ap.minutosTotal ?? 0));
+    const dias = Array.isArray(ap.dias) ? ap.dias : [];
+    if (minutos <= 0) throw new BadRequestException("Abono Parcial sem tempo a abater.");
+    const hojeIso = hojeBrasiliaISO();
+    const { cicloInicio } = await this.getCicloBancoHoras(funcionarioId);
+    const { saldoAtualMinutos } = await this.calcularBancoHoras(
+      funcionarioId,
+      cicloInicio,
+      hojeIso
+    );
+    if (saldoAtualMinutos < minutos) {
+      throw new BadRequestException(
+        `O saldo positivo atual do banco (${fmtHoraMin(Math.max(0, saldoAtualMinutos))}) não cobre o Abono Parcial de ${fmtHoraMin(minutos)}. Peça ao funcionário que refaça o pedido.`
+      );
+    }
+    const ultimo =
+      dias
+        .map((d) => d.data)
+        .sort()
+        .at(-1) ?? hojeIso;
+    const validaAte = ultimo < hojeIso ? hojeIso : ultimo;
+    const lib = await this.prisma.bancoHorasLiberacao.create({
+      data: {
+        funcionarioId,
+        minutos,
+        validaAte: new Date(`${validaAte}T00:00:00.000Z`),
+        justificativa: `Abono Parcial (solicitação #${solicitacaoId}): saldo positivo do próprio funcionário.`,
+        liberadoPorNome: "Abono Parcial (saldo do funcionário)",
+        cicloInicio: cicloInicio ?? null
+      }
+    });
+    const { abonoParcial: _removido, ...resto } = meta;
+    void _removido;
+    const novaMeta = {
+      ...resto,
+      abonoParcialAprovado: true,
+      creditoBanco: { minutosTotal: minutos, dias, alocacao: [{ liberacaoId: lib.id, minutos }] }
+    };
+    await this.prisma.solicitacao.update({
+      where: { id: solicitacaoId },
+      data: { metadados: JSON.parse(JSON.stringify(novaMeta)) }
+    });
+    return novaMeta;
+  }
+
   private async obterLimitesHorarioPonto() {
     const cfg = await this.prisma.configuracaoSistema.findUnique({
       where: { id: "singleton" },
@@ -4199,6 +4559,14 @@ export class AuditoriaService {
     const tipo = solicitacao.tipo;
     const funcId = solicitacao.funcionarioId;
     const meta = (solicitacao.metadados ?? {}) as Record<string, unknown>;
+    /* Abono Parcial aprovado: abate do saldo positivo agora, pelo mesmo mecanismo do tempo liberado. */
+    if (tipo === "ABONO" && meta.abonoParcial && typeof meta.abonoParcial === "object") {
+      const novaMeta = await this.converterAbonoParcialEmCredito(solicitacao.id, funcId, meta);
+      solicitacao.metadados = novaMeta;
+      for (const k of Object.keys(meta)) delete meta[k];
+      Object.assign(meta, novaMeta);
+    }
+
     const ref = solicitacao.dataInicio ?? solicitacao.dataReferencia;
     const fim = solicitacao.dataFim ?? ref;
     const obs = `Aprovado via solicitação #${solicitacao.id}`;
@@ -4215,6 +4583,7 @@ export class AuditoriaService {
     if (
       tipo === "ABONO" &&
       (creditoBancoDaSolicitacao(solicitacao.metadados) ||
+        (meta.abonoParcial && typeof meta.abonoParcial === "object") ||
         (meta.cotaAbono && typeof meta.cotaAbono === "object"))
     ) {
       apenasInformativo = false;
@@ -4557,9 +4926,11 @@ export class AuditoriaService {
     if (filtros.funcionarioId) where.funcionarioId = filtros.funcionarioId;
     if (filtros.tipo) where.tipo = filtros.tipo;
     if (filtros.semSolicitacao) where.solicitacaoId = null;
-    if (filtros.gerenciaId) {
-      where.funcionario = { gerenciaId: filtros.gerenciaId };
-    }
+    /* Funcionário desativado na Gestão não aparece nas listas (exceto na consulta de um funcionário específico). */
+    where.funcionario = {
+      ...(filtros.funcionarioId ? {} : { ativo: true }),
+      ...(filtros.gerenciaId ? { gerenciaId: filtros.gerenciaId } : {})
+    };
     if (filtros.ativo) {
       const hoje = new Date();
       where.dataInicio = { lte: this.endOfDay(hoje) };
@@ -4712,9 +5083,10 @@ export class AuditoriaService {
     if (filtros.mes) where.mes = filtros.mes;
     if (filtros.ano) where.ano = filtros.ano;
     if (filtros.status) where.status = filtros.status;
-    if (filtros.gerenciaId) {
-      where.funcionario = { gerenciaId: filtros.gerenciaId };
-    }
+    where.funcionario = {
+      ativo: true,
+      ...(filtros.gerenciaId ? { gerenciaId: filtros.gerenciaId } : {})
+    };
 
     const [total, periodos] = await Promise.all([
       this.prisma.periodoPonto.count({ where }),
@@ -5299,7 +5671,7 @@ export class AuditoriaService {
   async criarSolicitacaoPeloRh(
     funcionarioId: string,
     body: Parameters<PontoService["criarSolicitacao"]>[1] & {
-      rh?: { dispensarPrazos?: boolean; justificativa?: string };
+      rh?: { dispensarPrazos?: boolean; justificativa?: string; jaAprovada?: boolean };
     },
     keycloakSub: string
   ) {
@@ -5307,7 +5679,7 @@ export class AuditoriaService {
     if (["FERIAS", "CORRECAO_PONTO"].includes(body.tipo)) {
       throw new BadRequestException(
         body.tipo === "FERIAS"
-          ? "Férias são agendadas na aba Férias do funcionário."
+          ? "Férias são programadas na aba Férias do funcionário."
           : "A correção de ponto é feita pelo Histórico do funcionário."
       );
     }
@@ -5322,15 +5694,47 @@ export class AuditoriaService {
       where: { externalId: keycloakSub },
       select: { id: true, name: true }
     });
+    const jaAprovada = !!body.rh?.jaAprovada;
+    if (jaAprovada && justificativa.length < 10) {
+      throw new BadRequestException(
+        "Informe a justificativa do registro como já aprovada (mínimo de 10 caracteres): ela fica no histórico da solicitação."
+      );
+    }
     const { rh: _rh, ...corpo } = body;
     void _rh;
-    return this.pontoService.criarSolicitacao(ref, corpo, {
+    const criada = await this.pontoService.criarSolicitacao(ref, corpo, {
       origemRh: {
         userId: rh?.id ?? null,
         nome: rh?.name ?? "RH",
         dispensar,
         justificativa
+      },
+      jaAprovada
+    });
+    if (!jaAprovada) return criada;
+
+    /* Demanda legada: nasce aprovada, sem passar por chefe/RH. Fica marcada no histórico e a
+       mudança (abono, licença, banco etc.) é aplicada como em qualquer aprovação. */
+    const agora = new Date();
+    const comMarca = await this.prisma.solicitacao.update({
+      where: { id: criada.id },
+      data: {
+        metadados: {
+          ...((criada.metadados as Record<string, unknown> | null) ?? {}),
+          aprovadaSemFluxo: {
+            userId: rh?.id ?? null,
+            nome: rh?.name ?? "RH",
+            em: agora.toISOString(),
+            justificativa
+          }
+        } as Prisma.InputJsonValue
       }
+    });
+    return this.concluirAprovacaoSolicitacao(comMarca, {
+      atorSub: keycloakSub,
+      rhUserId: rh?.id ?? null,
+      observacao: `Registrada como já aprovada pelo RH (demanda legada): ${justificativa}`,
+      agora
     });
   }
 
@@ -5718,7 +6122,7 @@ export class AuditoriaService {
 
   /* ─── Helpers de notificação ─── */
 
-  /* ─── Férias agendadas pelo RH (Auditoria → Funcionário → Férias) ─── */
+  /* ─── Férias agendadas pelo RH (Auditoria → Funcionários → Ver detalhes → Férias) ─── */
 
   /**
    * Remove os afastamentos gerados por uma solicitação (alteração/cancelamento de férias).
@@ -5895,9 +6299,136 @@ export class AuditoriaService {
       diasVendidos,
       totalDiasGozo,
       totalDias,
-      adiantamento13: typeof entrada.adiantamento13 === "boolean" ? entrada.adiantamento13 : null,
+      adiantamentoCampos: isEstagiario
+        ? {}
+        : (() => {
+            const r = resolverAdiantamento13({
+              adiantamento13: entrada.adiantamento13,
+              periodo: entrada.adiantamento13Periodo,
+              periodos: periodos.map((p) => ({ inicio: p.inicio, fim: p.fim }))
+            });
+            if (r.erro) throw new BadRequestException(r.erro);
+            return r.campos;
+          })(),
       ignorouVedacao: !!entrada.ignorarVedacao
     };
+  }
+
+  /**
+   * Períodos já iniciados ou passados não exigem Aviso/Recibo (formalizados por outros meios): a
+   * observação é obrigatória. Na alteração, período idêntico já resolvido na solicitação anterior
+   * (dispensado ou com os dois documentos assinados) é mantido sem pedir nova observação.
+   */
+  private montarDispensasDocumentos(
+    periodos: Array<{ inicio: string; fim: string }>,
+    observacao: string | undefined,
+    rh: { userId: string | null; nome: string },
+    metaAnterior?: Record<string, unknown>
+  ): Record<string, DispensaDocumentos> {
+    const hoje = hojeBrasiliaISO();
+    const agora = new Date().toISOString();
+    const texto = (observacao ?? "").trim();
+    const anteriores = periodosDeFerias(metaAnterior);
+    const dispensas: Record<string, DispensaDocumentos> = {};
+    const ordenados = [...periodos].sort((a, b) => (a.inicio < b.inicio ? -1 : 1));
+    ordenados.forEach((p, i) => {
+      if (p.inicio > hoje) return;
+      const igual = anteriores.find((a) => a.inicio === p.inicio && a.fim === p.fim);
+      if (igual) {
+        const dispensaAnterior = dispensaDoPeriodo(metaAnterior, igual.ordem);
+        if (dispensaAnterior) {
+          dispensas[String(i + 1)] = dispensaAnterior;
+          return;
+        }
+        const docs = documentosDoPeriodo(metaAnterior, igual.ordem);
+        if (["AVISO", "RECIBO"].every((t) => docs.some((d) => d.tipo === t && !!d.urlAssinado))) {
+          dispensas[String(i + 1)] = {
+            observacao: "Aviso e Recibo já assinados na programação anterior.",
+            porNome: rh.nome,
+            porUserId: rh.userId,
+            em: agora
+          };
+          return;
+        }
+      }
+      if (texto.length < 10) {
+        throw new BadRequestException(
+          "Há período já iniciado ou passado: informe nas observações como os documentos foram formalizados (mínimo de 10 caracteres)."
+        );
+      }
+      dispensas[String(i + 1)] = {
+        observacao: texto,
+        porNome: rh.nome,
+        porUserId: rh.userId,
+        em: agora
+      };
+    });
+    return dispensas;
+  }
+
+  /** RH dispensa Aviso/Recibo de um período já iniciado de férias que ele lançou. */
+  async dispensarDocumentosPeriodoFerias(
+    solicitacaoId: string,
+    ordem: number,
+    observacao: string,
+    keycloakSub: string
+  ) {
+    const solicitacao = await this.prisma.solicitacao.findUniqueOrThrow({
+      where: { id: solicitacaoId }
+    });
+    await this.assertNaoEhProprioPorSub(
+      solicitacao.funcionarioId,
+      keycloakSub,
+      "Você não pode dar andamento à sua própria solicitação. Outro membro do RH deve tratá-la."
+    );
+    const meta = (solicitacao.metadados ?? {}) as Record<string, unknown>;
+    if (solicitacao.tipo !== "FERIAS" || meta.origem !== "RH") {
+      throw new BadRequestException(
+        "Só férias lançadas pelo RH podem ter os documentos dispensados."
+      );
+    }
+    if (["CANCELADA", "REJEITADA_GESTOR", "REJEITADA_RH"].includes(solicitacao.status)) {
+      throw new BadRequestException("Estas férias estão canceladas ou rejeitadas.");
+    }
+    const periodo = periodosDeFerias(meta).find((p) => p.ordem === ordem);
+    if (!periodo) throw new BadRequestException("Período de férias não encontrado.");
+    if (periodo.inicio > hojeBrasiliaISO()) {
+      throw new BadRequestException(
+        "Período futuro exige o Aviso e o Recibo de Férias: não pode ser dispensado."
+      );
+    }
+    if (dispensaDoPeriodo(meta, ordem)) {
+      throw new BadRequestException("Os documentos deste período já estão dispensados.");
+    }
+    if (documentosDoPeriodo(meta, ordem).some((d) => !!d.urlAssinado)) {
+      throw new BadRequestException(
+        "Há documento deste período assinado pelo funcionário: não é possível dispensar."
+      );
+    }
+    const texto = (observacao ?? "").trim();
+    if (texto.length < 10) {
+      throw new BadRequestException(
+        "Informe como os documentos foram formalizados (mínimo de 10 caracteres)."
+      );
+    }
+    const rh = await this.rhAutor(keycloakSub);
+    const gravadas: Record<string, DispensaDocumentos> = {};
+    for (const p of periodosDeFerias(meta)) {
+      const d = dispensaDoPeriodo(meta, p.ordem);
+      if (d) gravadas[String(p.ordem)] = d;
+    }
+    gravadas[String(ordem)] = {
+      observacao: texto,
+      porNome: rh.nome,
+      porUserId: rh.userId,
+      em: new Date().toISOString()
+    };
+    return this.prisma.solicitacao.update({
+      where: { id: solicitacaoId },
+      data: {
+        metadados: { ...meta, dispensaDocumentos: gravadas } as unknown as Prisma.InputJsonValue
+      }
+    });
   }
 
   /** Quem é o RH (nome + id) para o registro e os avisos. */
@@ -5907,6 +6438,16 @@ export class AuditoriaService {
       select: { id: true, name: true }
     });
     return { userId: u?.id ?? null, nome: u?.name ?? "RH" };
+  }
+
+  private adiantamentoNaReprogramacao(
+    meta: Record<string, unknown> | null | undefined,
+    periodo: { inicio: string; fim: string } | null | undefined,
+    conjunto: Array<{ inicio: string; fim: string }>
+  ) {
+    const r = aplicarAdiantamento13(meta, periodo, conjunto);
+    if (r.erro) throw new BadRequestException(r.erro);
+    return r.meta as Record<string, unknown>;
   }
 
   /** Metadados de uma solicitação de férias feita pelo RH. */
@@ -5919,16 +6460,19 @@ export class AuditoriaService {
       semChefe?: boolean;
       alteracaoDeId?: string;
       acao: string;
+      dispensas?: Record<string, DispensaDocumentos>;
     }
   ): Prisma.InputJsonValue {
     return {
+      /* Sempre gravado (mesmo vazio): distingue dos registros antigos, sem o campo. */
+      dispensaDocumentos: (extra.dispensas ?? {}) as unknown as Prisma.InputJsonObject,
       periodos: v.periodos.map((p) => ({
         dataInicio: intervaloDiaBrasilia(p.inicio).inicio.toISOString(),
         dataFim: fimDiaCivilBrasilia(p.fim).toISOString(),
         dias: p.dias
       })),
       diasVendidos: v.diasVendidos,
-      ...(v.adiantamento13 !== null ? { adiantamento13: v.adiantamento13 } : {}),
+      ...v.adiantamentoCampos,
       totalDiasGozo: v.totalDiasGozo,
       totalDias: v.totalDias,
       cicloNumero: extra.cicloNumero,
@@ -6066,6 +6610,7 @@ export class AuditoriaService {
     const primeiro = v.periodos[0].inicio;
     const ultimo = v.periodos[v.periodos.length - 1].fim;
     const descricao = `Férias programadas pelo RH (${rh.nome}).`;
+    const dispensas = this.montarDispensasDocumentos(v.periodos, entrada.observacaoDocumentos, rh);
 
     /* Mesmo fluxo do pedido do funcionário: o chefe aprova, depois o RH anexa Aviso + Recibo,
        o funcionário assina e o RH aprova — só então os afastamentos são criados. */
@@ -6089,7 +6634,8 @@ export class AuditoriaService {
             rhNome: rh.nome,
             rhUserId: rh.userId,
             semChefe: etapa.semChefe,
-            acao: "AGENDADA"
+            acao: "AGENDADA",
+            dispensas
           })
         }
       });
@@ -6104,6 +6650,116 @@ export class AuditoriaService {
       etapa.aguardaChefe
     ).catch((e) => this.logger.error(`Falha ao notificar FERIAS_RH: ${e}`));
     return criada;
+  }
+
+  /**
+   * RH consolida férias já formalizadas e aprovadas por outros meios (legado, papel etc.): a
+   * solicitação nasce APROVADA, sem chefe, Aviso/Recibo, assinatura ou aprovação do RH. Cria os
+   * afastamentos (histórico de gozado/agendado) e fica marcada, com a justificativa, no histórico.
+   * Mesmas regras de ciclo, fracionamento e venda do agendamento (sem antecedência).
+   */
+  async consolidarFeriasRh(funcionarioId: string, entrada: FeriasRhEntrada, keycloakSub: string) {
+    await this.assertNaoEhProprioPorSub(
+      funcionarioId,
+      keycloakSub,
+      "Você não pode consolidar as suas próprias férias. Outro membro do RH deve fazê-lo."
+    );
+    const saldo = await this.pontoService.calcularSaldoFeriasFuncionario(funcionarioId);
+    if (!saldo) {
+      throw new BadRequestException(
+        "Data de admissão não cadastrada: não é possível calcular os ciclos de férias."
+      );
+    }
+    const cicloNumero = Number(entrada.cicloNumero);
+    const ciclo = saldo.ciclos.find((c) => c.numero === cicloNumero);
+    if (!ciclo) throw new BadRequestException("Ciclo de férias inválido.");
+
+    const doFuncionario = await this.prisma.solicitacao.findMany({
+      where: { funcionarioId, tipo: "FERIAS", status: { not: "CANCELADA" } },
+      select: { id: true, status: true, metadados: true }
+    });
+    const doCiclo = doFuncionario.filter((s) => {
+      const m = (s.metadados ?? {}) as Record<string, unknown>;
+      return m.cicloNumero == null || Number(m.cicloNumero) === cicloNumero;
+    });
+    const pendentes = doCiclo.filter((s) =>
+      AuditoriaService.STATUS_FERIAS_EM_ANALISE.includes(s.status)
+    );
+    const aprovadas = doCiclo.filter(
+      (s) =>
+        s.status === "APROVADA" &&
+        Number(((s.metadados ?? {}) as Record<string, unknown>).cicloNumero) === cicloNumero
+    );
+    const consumidoAprovado = aprovadas.reduce((acc, s) => {
+      const m = (s.metadados ?? {}) as Record<string, unknown>;
+      return acc + Number(m.totalDiasGozo ?? 0) + Number(m.diasVendidos ?? 0);
+    }, 0);
+    const disponivel = Math.max(0, ciclo.diasPorCiclo - consumidoAprovado);
+    if (!saldo.isEstagiario && aprovadas.length) {
+      throw new BadRequestException(
+        `O ciclo ${cicloNumero} já tem férias aprovadas. Use "Alterar" nas férias do histórico.`
+      );
+    }
+    if (disponivel <= 0) {
+      throw new BadRequestException(`Não há dias disponíveis no ciclo ${cicloNumero}.`);
+    }
+
+    const v = await this.validarEntradaFeriasRh(
+      funcionarioId,
+      entrada,
+      saldo.isEstagiario ? { maximo: disponivel } : { exato: disponivel }
+    );
+    const rh = await this.rhAutor(keycloakSub);
+    const func = await this.prisma.funcionario.findUnique({
+      where: { id: funcionarioId },
+      select: { categoria: true, isManager: true, isFiscal: true, registroPontoObrigatorio: true }
+    });
+    const apenasInformativo = !!func && funcionarioSemRegistroPonto(func);
+    const primeiro = v.periodos[0].inicio;
+    const ultimo = v.periodos[v.periodos.length - 1].fim;
+    const agora = new Date();
+    const dispensas = this.montarDispensasDocumentos(v.periodos, entrada.observacaoDocumentos, rh);
+
+    const criada = await this.prisma.$transaction(async (tx) => {
+      for (const p of pendentes) {
+        await this.cancelarFeriasPorRh(tx, p, "SUBSTITUIDA", rh, v.justificativa);
+      }
+      return tx.solicitacao.create({
+        data: {
+          funcionarioId,
+          tipo: "FERIAS",
+          status: "PENDENTE",
+          dataReferencia: new Date(`${primeiro}T12:00:00-03:00`),
+          dataInicio: intervaloDiaBrasilia(primeiro).inicio,
+          dataFim: fimDiaCivilBrasilia(ultimo),
+          descricao: `Férias consolidadas pelo RH (${rh.nome}): já formalizadas e aprovadas por outros meios.`,
+          apenasInformativo,
+          metadados: {
+            ...(this.metadadosFeriasRh(v, {
+              cicloNumero,
+              rhNome: rh.nome,
+              rhUserId: rh.userId,
+              semChefe: true,
+              acao: "CONSOLIDADA",
+              dispensas
+            }) as Record<string, unknown>),
+            aprovadaSemFluxo: {
+              userId: rh.userId,
+              nome: rh.nome,
+              em: agora.toISOString(),
+              justificativa: v.justificativa
+            }
+          } as Prisma.InputJsonValue
+        }
+      });
+    });
+    /* Aprovação imediata: cria os afastamentos e marca APROVADA (aviso só ao funcionário). */
+    return this.concluirAprovacaoSolicitacao(criada, {
+      atorSub: keycloakSub,
+      rhUserId: rh.userId,
+      observacao: `Férias consolidadas pelo RH (já formalizadas por outros meios): ${v.justificativa}`,
+      agora
+    });
   }
 
   /** RH altera férias aprovadas ou em análise: nova solicitação aprovada substitui a original. */
@@ -6140,7 +6796,22 @@ export class AuditoriaService {
         ? { maximo: totalOriginal + Math.max(0, saldo.diasDisponiveis) }
         : { exato: totalOriginal }
     );
+    /* Ninguém altera período já iniciado ou usufruído: ele precisa continuar igual. */
+    const travados = iniciadosAlterados(metaOrig, v.periodos, hojeBrasiliaISO());
+    if (travados.length) {
+      throw new BadRequestException(
+        `Período já iniciado ou usufruído não pode ser alterado: ${travados
+          .map((p) => `${fmtDataBr(p.inicio)} a ${fmtDataBr(p.fim)}`)
+          .join("; ")}.`
+      );
+    }
     const rh = await this.rhAutor(keycloakSub);
+    const dispensas = this.montarDispensasDocumentos(
+      v.periodos,
+      entrada.observacaoDocumentos,
+      rh,
+      metaOrig
+    );
     const cicloNumero = metaOrig.cicloNumero != null ? Number(metaOrig.cicloNumero) : null;
     /* Mudança pedida pelo funcionário e ainda em análise sobre esta férias: substituída. */
     const alteracoesPendentes = await this.prisma.solicitacao.findMany({
@@ -6183,7 +6854,8 @@ export class AuditoriaService {
             rhUserId: rh.userId,
             semChefe: etapa.semChefe,
             acao: "ALTERADA",
-            alteracaoDeId: original.id
+            alteracaoDeId: original.id,
+            dispensas
           })
         }
       });
@@ -6198,6 +6870,583 @@ export class AuditoriaService {
       etapa.aguardaChefe
     ).catch((e) => this.logger.error(`Falha ao notificar FERIAS_RH: ${e}`));
     return criada;
+  }
+
+  /* ─── Férias por período: alterar, cancelar, reagendar ─── */
+
+  /** Férias aprovadas do funcionário sobre as quais o RH pode agir (nunca no próprio nome). */
+  private async feriasAprovadaParaMudar(
+    funcionarioId: string,
+    solicitacaoId: string,
+    keycloakSub: string
+  ) {
+    await this.assertNaoEhProprioPorSub(
+      funcionarioId,
+      keycloakSub,
+      "Você não pode alterar as suas próprias férias. Outro membro do RH deve fazê-lo."
+    );
+    const sol = await this.prisma.solicitacao.findFirst({
+      where: { id: solicitacaoId, funcionarioId, tipo: "FERIAS" }
+    });
+    if (!sol) throw new NotFoundException("Solicitação de férias não encontrada.");
+    if (sol.status !== "APROVADA") {
+      throw new BadRequestException(
+        "A mudança por período vale para férias aprovadas. Em análise, use Alterar ou Cancelar."
+      );
+    }
+    const meta = (sol.metadados ?? {}) as Record<string, unknown>;
+    return { sol, meta };
+  }
+
+  /** Pedidos de mudança ainda em análise sobre as mesmas férias (são substituídos pela ação do RH). */
+  private mudancasEmAnalise(funcionarioId: string, solicitacaoId: string) {
+    return this.prisma.solicitacao.findMany({
+      where: {
+        funcionarioId,
+        tipo: "FERIAS",
+        status: { in: AuditoriaService.STATUS_FERIAS_EM_ANALISE },
+        metadados: { path: ["alteracaoDeId"], equals: solicitacaoId }
+      },
+      select: { id: true, metadados: true }
+    });
+  }
+
+  /** Conjunto resultante conforme o ACT/estagiário; sem antecedência (RH). */
+  private async validarConjuntoPeriodos(
+    funcionarioId: string,
+    meta: Record<string, unknown>,
+    conjunto: PeriodoCivil[],
+    novos: PeriodoCivil[],
+    haPendentes: boolean,
+    ignorarVedacao: boolean
+  ) {
+    const cfg = await this.configSolicitacoesService.getConfig();
+    const func = await this.prisma.funcionario.findUnique({
+      where: { id: funcionarioId },
+      select: { categoria: true }
+    });
+    const ordenados = [...conjunto].sort((a, b) => (a.inicio < b.inicio ? -1 : 1));
+    const indicesNovos = new Set(
+      ordenados
+        .map((p, i) => (novos.some((n) => chavePeriodo(n) === chavePeriodo(p)) ? i : -1))
+        .filter((i) => i >= 0)
+    );
+    const datas = novos.flatMap((p) => [p.inicio, p.fim]).sort();
+    const calendario =
+      datas.length && !ignorarVedacao
+        ? await this.pontoService.calendarioFerias(
+            funcionarioId,
+            datas[0],
+            somarDiasIso(datas[datas.length - 1], cfg.feriasVedacaoPreFeriadoDias + 1)
+          )
+        : { diasUteis: [false, true, true, true, true, true, false], feriados: [] };
+    const comum = {
+      periodos: ordenados,
+      hoje: hojeBrasiliaISO(),
+      calendario,
+      novos: indicesNovos,
+      ignorarAntecedencia: true,
+      ignorarVedacao
+    };
+    let erros = !ordenados.length
+      ? []
+      : func?.categoria === "ESTAGIARIO"
+        ? validarPeriodosEstagiario({
+            ...comum,
+            maxPeriodoDias: 30,
+            regras: {
+              antecedenciaMinDias: cfg.feriasAntecedenciaMinDias,
+              vedacaoPreFeriadoDias: cfg.feriasVedacaoPreFeriadoDias
+            }
+          })
+        : validarPeriodosFerias({
+            ...comum,
+            diasVenda: Number(meta.diasVendidos ?? 0),
+            regras: {
+              antecedenciaMinDias: cfg.feriasAntecedenciaMinDias,
+              minimoGrandePeriodo: cfg.feriasMinimoGrandePeriodo,
+              minimoOutrosPeriodos: cfg.feriasMinimoOutrosPeriodos,
+              maxPeriodos: cfg.feriasMaxPeriodos,
+              maxDiasVenda: cfg.feriasMaxDiasVenda,
+              vedacaoPreFeriadoDias: cfg.feriasVedacaoPreFeriadoDias
+            }
+          });
+    /* Com dias ainda a reagendar o período grande pode ser justamente o que falta. */
+    if (haPendentes) erros = erros.filter((e) => !e.startsWith("Ao menos um período"));
+    if (erros.length) throw new BadRequestException(erros.join(" "));
+  }
+
+  /** Troca os afastamentos só dos períodos que saíram/entraram. */
+  private async trocarAfastamentosFerias(
+    tx: Prisma.TransactionClient,
+    sol: { id: string; funcionarioId: string; descricao: string; apenasInformativo: boolean },
+    removidos: PeriodoCivil[],
+    incluidos: PeriodoCivil[],
+    rhSub: string
+  ) {
+    for (const r of removidos) {
+      const dataInicio = intervaloDiaBrasilia(r.inicio).inicio;
+      const vinculados = await tx.afastamento.deleteMany({
+        where: { solicitacaoId: sol.id, dataInicio }
+      });
+      if (!vinculados.count) {
+        await tx.afastamento.deleteMany({
+          where: {
+            funcionarioId: sol.funcionarioId,
+            solicitacaoId: null,
+            tipo: "FERIAS",
+            dataInicio
+          }
+        });
+      }
+    }
+    for (const p of incluidos) {
+      await tx.afastamento.create({
+        data: {
+          funcionarioId: sol.funcionarioId,
+          solicitacaoId: sol.id,
+          tipo: "FERIAS",
+          dataInicio: intervaloDiaBrasilia(p.inicio).inicio,
+          dataFim: fimDiaCivilBrasilia(p.fim),
+          justificativa: sol.descricao,
+          aprovadoPor: rhSub,
+          apenasInformativo: sol.apenasInformativo
+        }
+      });
+    }
+  }
+
+  private datasDaSolicitacao(periodos: PeriodoCivil[]) {
+    if (!periodos.length) return {};
+    const ordenados = [...periodos].sort((a, b) => (a.inicio < b.inicio ? -1 : 1));
+    return {
+      dataReferencia: new Date(`${ordenados[0].inicio}T12:00:00-03:00`),
+      dataInicio: intervaloDiaBrasilia(ordenados[0].inicio).inicio,
+      dataFim: fimDiaCivilBrasilia(ordenados[ordenados.length - 1].fim)
+    };
+  }
+
+  private textoPeriodos(periodos: PeriodoCivil[]) {
+    return periodos.length
+      ? periodos.map((p) => `${fmtDataBr(p.inicio)} a ${fmtDataBr(p.fim)}`).join("; ")
+      : "nenhum";
+  }
+
+  /** RH cancela UM período ainda não iniciado: os dias ficam "a reagendar". */
+  async cancelarPeriodoFeriasRh(
+    funcionarioId: string,
+    solicitacaoId: string,
+    ordem: number,
+    justificativaBruta: string,
+    keycloakSub: string
+  ) {
+    const { sol, meta } = await this.feriasAprovadaParaMudar(
+      funcionarioId,
+      solicitacaoId,
+      keycloakSub
+    );
+    const justificativa = (justificativaBruta ?? "").trim();
+    if (justificativa.length < 10) {
+      throw new BadRequestException("Informe a justificativa do RH (mínimo de 10 caracteres).");
+    }
+    const periodos = periodosDeFerias(meta);
+    const alvo = periodos.find((p) => p.ordem === ordem);
+    if (!alvo) throw new BadRequestException("Período de férias não encontrado.");
+    if (!podeMexerNoPeriodo(alvo, hojeBrasiliaISO())) {
+      throw new BadRequestException("Período já iniciado ou usufruído não pode ser cancelado.");
+    }
+    const rh = await this.rhAutor(keycloakSub);
+    const agora = new Date().toISOString();
+    const restantes = periodos.filter((p) => p.ordem !== ordem);
+    const r = remontarPeriodos(meta, restantes);
+    const pendente: PendenteReagendar = {
+      id: `${alvo.inicio}-${Date.now().toString(36)}`,
+      dias: diasCorridos(alvo.inicio, alvo.fim),
+      canceladoEm: agora,
+      porNome: rh.nome,
+      justificativa,
+      periodo: { inicio: alvo.inicio, fim: alvo.fim },
+      ultimoAlertaEm: agora
+    };
+    const novoMeta = {
+      ...r.meta,
+      periodosPendentes: [...pendentesDe(meta), pendente],
+      historicoPeriodos: [
+        ...historicoDe(meta),
+        {
+          em: agora,
+          porNome: rh.nome,
+          papel: "RH",
+          acao: "CANCELADO",
+          antes: [pendente.periodo],
+          depois: [],
+          justificativa,
+          documentosArquivados: r.documentosArquivados
+        }
+      ]
+    };
+    const emAnalise = await this.mudancasEmAnalise(funcionarioId, sol.id);
+    const atualizada = await this.prisma.$transaction(async (tx) => {
+      for (const p of emAnalise) {
+        await this.cancelarFeriasPorRh(tx, p, "SUBSTITUIDA", rh, justificativa);
+      }
+      await this.trocarAfastamentosFerias(tx, sol, [pendente.periodo], [], keycloakSub);
+      return tx.solicitacao.update({
+        where: { id: sol.id },
+        data: {
+          ...this.datasDaSolicitacao(restantes),
+          metadados: novoMeta as unknown as Prisma.InputJsonValue
+        }
+      });
+    });
+    this.alertarReagendamento(funcionarioId, [pendente], "cancelado").catch((e) =>
+      this.logger.error(`Falha ao alertar reagendamento de férias: ${e}`)
+    );
+    return atualizada;
+  }
+
+  /**
+   * RH altera um período não iniciado (ou reagenda dias cancelados), podendo redividir os dias.
+   * Sem fluxo: vale na hora. Com fluxo: nova solicitação (chefe → RH); a atual vale até a aprovação.
+   */
+  async reprogramarPeriodoFeriasRh(
+    funcionarioId: string,
+    solicitacaoId: string,
+    entrada: {
+      ordem?: number;
+      pendenteId?: string;
+      periodos?: PeriodoCivil[];
+      justificativa?: string;
+      comFluxo?: boolean;
+      ignorarVedacao?: boolean;
+      /** Período do adiantamento do 13º (null = nenhum; ausente = mantém o que já valia). */
+      adiantamento13Periodo?: { inicio: string; fim: string } | null;
+    },
+    keycloakSub: string
+  ) {
+    const { sol, meta } = await this.feriasAprovadaParaMudar(
+      funcionarioId,
+      solicitacaoId,
+      keycloakSub
+    );
+    const hoje = hojeBrasiliaISO();
+    const justificativa = (entrada.justificativa ?? "").trim();
+    if (justificativa.length < 10) {
+      throw new BadRequestException("Informe a justificativa do RH (mínimo de 10 caracteres).");
+    }
+    const novos = (Array.isArray(entrada.periodos) ? entrada.periodos : []).map((p) => ({
+      inicio: String(p.inicio ?? "").slice(0, 10),
+      fim: String(p.fim ?? "").slice(0, 10)
+    }));
+    if (!novos.length || novos.some((p) => !p.inicio || !p.fim || p.fim < p.inicio)) {
+      throw new BadRequestException("Informe início e fim de cada novo período.");
+    }
+    if (novos.some((p) => p.inicio <= hoje)) {
+      throw new BadRequestException("O novo período deve começar depois de hoje.");
+    }
+
+    const periodos = periodosDeFerias(meta);
+    const pendentes = pendentesDe(meta);
+    let restantes = periodos as PeriodoCivil[];
+    let pendentesDepois = pendentes;
+    let antes: PeriodoCivil[];
+    let dias: number;
+    if (entrada.pendenteId) {
+      const pend = pendentes.find((p) => p.id === entrada.pendenteId);
+      if (!pend) throw new BadRequestException("Não há dias a reagendar com esta identificação.");
+      pendentesDepois = pendentes.filter((p) => p.id !== pend.id);
+      antes = [pend.periodo];
+      dias = pend.dias;
+    } else {
+      const alvo = periodos.find((p) => p.ordem === Number(entrada.ordem));
+      if (!alvo) throw new BadRequestException("Período de férias não encontrado.");
+      if (!podeMexerNoPeriodo(alvo, hoje)) {
+        throw new BadRequestException("Período já iniciado ou usufruído não pode ser alterado.");
+      }
+      restantes = periodos.filter((p) => p.ordem !== alvo.ordem);
+      antes = [{ inicio: alvo.inicio, fim: alvo.fim }];
+      dias = diasCorridos(alvo.inicio, alvo.fim);
+    }
+    const informados = novos.reduce((s, p) => s + diasCorridos(p.inicio, p.fim), 0);
+    if (informados !== dias) {
+      throw new BadRequestException(
+        `Os novos períodos devem somar ${dias} dias (informado: ${informados}).`
+      );
+    }
+    const conjunto = [...restantes.map(({ inicio, fim }) => ({ inicio, fim })), ...novos];
+    await this.validarConjuntoPeriodos(
+      funcionarioId,
+      meta,
+      conjunto,
+      novos,
+      pendentesDepois.length > 0,
+      !!entrada.ignorarVedacao
+    );
+
+    const rh = await this.rhAutor(keycloakSub);
+    const registro = {
+      em: new Date().toISOString(),
+      porNome: rh.nome,
+      papel: "RH" as const,
+      acao: entrada.pendenteId ? ("REAGENDADO" as const) : ("ALTERADO" as const),
+      antes,
+      depois: novos,
+      justificativa,
+      comFluxo: !!entrada.comFluxo
+    };
+    const emAnalise = await this.mudancasEmAnalise(funcionarioId, sol.id);
+
+    if (entrada.comFluxo) {
+      const r = herdarPeriodos(meta, conjunto, hoje);
+      r.meta = this.adiantamentoNaReprogramacao(r.meta, entrada.adiantamento13Periodo, conjunto);
+      const etapa = await this.etapaInicialFeriasRh(funcionarioId);
+      const criada = await this.prisma.$transaction(async (tx) => {
+        for (const p of emAnalise) {
+          await this.cancelarFeriasPorRh(tx, p, "SUBSTITUIDA", rh, justificativa);
+        }
+        return tx.solicitacao.create({
+          data: {
+            funcionarioId,
+            tipo: "FERIAS",
+            status: etapa.status,
+            ...(this.datasDaSolicitacao(conjunto) as {
+              dataReferencia: Date;
+              dataInicio: Date;
+              dataFim: Date;
+            }),
+            descricao: `Férias reprogramadas pelo RH (${rh.nome}).`,
+            apenasInformativo: sol.apenasInformativo,
+            metadados: {
+              ...r.meta,
+              origem: "RH",
+              acaoRh: "ALTERADA",
+              rhNome: rh.nome,
+              ...(rh.userId ? { rhAutorUserId: rh.userId } : {}),
+              justificativaRh: justificativa,
+              ...(etapa.semChefe ? { semChefe: true } : {}),
+              alteracaoDeId: sol.id,
+              periodosPendentes: pendentesDepois,
+              historicoPeriodos: [
+                ...historicoDe(meta),
+                { ...registro, documentosArquivados: r.documentosArquivados }
+              ]
+            } as unknown as Prisma.InputJsonValue
+          }
+        });
+      });
+      this.notificarFeriasRh(
+        funcionarioId,
+        "ALTERADA",
+        {
+          justificativa,
+          periodos: conjunto.map((p) => ({ ...p, dias: diasCorridos(p.inicio, p.fim) })),
+          diasVendidos: Number(meta.diasVendidos ?? 0)
+        },
+        rh.nome,
+        emAnalise.length > 0,
+        etapa.aguardaChefe
+      ).catch((e) => this.logger.error(`Falha ao notificar FERIAS_RH: ${e}`));
+      return criada;
+    }
+
+    const r = remontarPeriodos(meta, conjunto);
+    r.meta = this.adiantamentoNaReprogramacao(r.meta, entrada.adiantamento13Periodo, conjunto);
+    const atualizada = await this.prisma.$transaction(async (tx) => {
+      for (const p of emAnalise) {
+        await this.cancelarFeriasPorRh(tx, p, "SUBSTITUIDA", rh, justificativa);
+      }
+      await this.trocarAfastamentosFerias(
+        tx,
+        sol,
+        entrada.pendenteId ? [] : antes,
+        novos,
+        keycloakSub
+      );
+      return tx.solicitacao.update({
+        where: { id: sol.id },
+        data: {
+          ...this.datasDaSolicitacao(conjunto),
+          metadados: {
+            ...r.meta,
+            periodosPendentes: pendentesDepois,
+            historicoPeriodos: [
+              ...historicoDe(meta),
+              { ...registro, documentosArquivados: r.documentosArquivados }
+            ]
+          } as unknown as Prisma.InputJsonValue
+        }
+      });
+    });
+    this.avisarPeriodoReprogramado(funcionarioId, rh.nome, antes, novos, justificativa).catch((e) =>
+      this.logger.error(`Falha ao avisar período reprogramado: ${e}`)
+    );
+    return atualizada;
+  }
+
+  private async avisarPeriodoReprogramado(
+    funcionarioId: string,
+    rhNome: string,
+    antes: PeriodoCivil[],
+    depois: PeriodoCivil[],
+    justificativa: string
+  ) {
+    const [func, dest, chefe] = await Promise.all([
+      this.prisma.funcionario.findUnique({
+        where: { id: funcionarioId },
+        select: { user: { select: { name: true } } }
+      }),
+      this.notificacaoService.getFuncionarioDestinatario(funcionarioId),
+      this.notificacaoService.getGestorDoFuncionario(funcionarioId)
+    ]);
+    const para = [dest, chefe].filter((x): x is NonNullable<typeof x> => !!x);
+    if (!para.length) return;
+    const nome = func?.user?.name ?? "Funcionário";
+    await this.notificacaoService.dispararEvento(
+      "FERIAS_RH",
+      `Férias de ${nome}: período alterado pelo RH`,
+      `O RH (${rhNome}) alterou as férias de ${nome}, com efeito imediato.\n\n` +
+        `Antes: ${this.textoPeriodos(antes)}\nAgora: ${this.textoPeriodos(depois)}\n\n` +
+        `Justificativa: ${justificativa}\n\nOs novos períodos exigem Aviso e Recibo de Férias.`,
+      para
+    );
+  }
+
+  /** Aviso de dias a reagendar: ao funcionário e ao RH. */
+  private async alertarReagendamento(
+    funcionarioId: string,
+    pendentes: Array<{ dias: number; periodo: PeriodoCivil; justificativa: string }>,
+    momento: "cancelado" | "lembrete"
+  ) {
+    const [func, dest, rh] = await Promise.all([
+      this.prisma.funcionario.findUnique({
+        where: { id: funcionarioId },
+        select: { user: { select: { name: true } } }
+      }),
+      this.notificacaoService.getFuncionarioDestinatario(funcionarioId),
+      this.notificacaoService.getUsuariosRh()
+    ]);
+    const nome = func?.user?.name ?? "Funcionário";
+    const para = [...(dest ? [dest] : []), ...rh];
+    if (!para.length) return;
+    const linhas = pendentes
+      .map(
+        (p) =>
+          `• ${p.dias} dias (período cancelado: ${this.textoPeriodos([p.periodo])}) — ${p.justificativa}`
+      )
+      .join("\n");
+    await this.notificacaoService.dispararEvento(
+      "FERIAS_REAGENDAR",
+      momento === "cancelado"
+        ? `Férias canceladas: reagendar — ${nome}`
+        : `Lembrete: férias a reagendar — ${nome}`,
+      `Há férias de ${nome} aguardando nova data:\n${linhas}\n\n` +
+        "Funcionário: Solicitações → aba Férias. RH: Auditoria → Funcionários → Ver detalhes → Férias.",
+      para
+    );
+  }
+
+  /**
+   * Semanal (conferido todo dia) enquanto houver dias a reagendar: períodos cancelados e férias
+   * canceladas por inteiro pelo RH sem nova programação no ciclo. Pausa com pedido em análise.
+   */
+  @Cron("50 7 * * *", { timeZone: "America/Sao_Paulo" })
+  async lembrarFeriasAReagendar() {
+    try {
+      const hoje = hojeBrasiliaISO();
+      const sols = await this.prisma.solicitacao.findMany({
+        where: { tipo: "FERIAS", funcionario: { ativo: true } },
+        select: { id: true, funcionarioId: true, status: true, metadados: true }
+      });
+      const metaDe = (s: { metadados: unknown }) => (s.metadados ?? {}) as Record<string, unknown>;
+      const vencido = (ultimo: string | undefined) =>
+        !ultimo || diasCorridos(dataCivilISO(new Date(ultimo)), hoje) - 1 >= 7;
+      for (const s of sols) {
+        const meta = metaDe(s);
+        const doFuncionario = sols.filter((o) => o.funcionarioId === s.funcionarioId && o !== s);
+        const emAnalise = doFuncionario.some(
+          (o) =>
+            AuditoriaService.STATUS_FERIAS_EM_ANALISE.includes(o.status) &&
+            (metaDe(o).alteracaoDeId === s.id || metaDe(o).cicloNumero === meta.cicloNumero)
+        );
+        if (emAnalise) continue;
+        if (s.status === "APROVADA") {
+          const pendentes = pendentesDe(meta);
+          const devidos = pendentes.filter((p) => vencido(p.ultimoAlertaEm));
+          if (!devidos.length) continue;
+          await this.alertarReagendamento(s.funcionarioId, devidos, "lembrete");
+          const agora = new Date().toISOString();
+          await this.prisma.solicitacao.update({
+            where: { id: s.id },
+            data: {
+              metadados: {
+                ...meta,
+                periodosPendentes: pendentes.map((p) =>
+                  devidos.includes(p) ? { ...p, ultimoAlertaEm: agora } : p
+                )
+              } as unknown as Prisma.InputJsonValue
+            }
+          });
+          continue;
+        }
+        const canc = meta.canceladaPorRh as
+          | { motivo?: string; justificativa?: string; em?: string; ultimoAlertaEm?: string }
+          | undefined;
+        if (s.status !== "CANCELADA" || canc?.motivo !== "CANCELADA") continue;
+        const reprogramado = doFuncionario.some(
+          (o) => o.status === "APROVADA" && metaDe(o).cicloNumero === meta.cicloNumero
+        );
+        const primeiro = periodosDeFerias(meta)[0];
+        if (reprogramado || !primeiro || !vencido(canc.ultimoAlertaEm ?? canc.em)) continue;
+        await this.alertarReagendamento(
+          s.funcionarioId,
+          [
+            {
+              dias: Number(meta.totalDiasGozo ?? 0),
+              periodo: primeiro,
+              justificativa: canc.justificativa ?? ""
+            }
+          ],
+          "lembrete"
+        );
+        await this.prisma.solicitacao.update({
+          where: { id: s.id },
+          data: {
+            metadados: {
+              ...meta,
+              canceladaPorRh: { ...canc, ultimoAlertaEm: new Date().toISOString() }
+            } as unknown as Prisma.InputJsonValue
+          }
+        });
+      }
+    } catch (e) {
+      this.logger.error(`Falha no lembrete de férias a reagendar: ${(e as Error).message}`);
+    }
+  }
+
+  /** Linha do tempo de todas as solicitações de férias do funcionário (rastreabilidade). */
+  async getHistoricoFeriasFuncionario(funcionarioId: string) {
+    const rows = await this.prisma.solicitacao.findMany({
+      where: { funcionarioId, tipo: "FERIAS" },
+      orderBy: { createdAt: "asc" }
+    });
+    const ids = [
+      ...new Set(rows.flatMap((s) => [s.gestorUserId, s.rhUserId]).filter((x): x is string => !!x))
+    ];
+    const users = ids.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, name: true }
+        })
+      : [];
+    const func = await this.prisma.funcionario.findUnique({
+      where: { id: funcionarioId },
+      select: { user: { select: { name: true } } }
+    });
+    return montarLinhaDoTempoFerias(
+      rows,
+      new Map(users.map((u) => [u.id, u.name ?? ""])),
+      func?.user?.name ?? "Funcionário"
+    );
   }
 
   /** RH cancela férias aprovadas ou em análise (libera o saldo e remove os afastamentos). */
@@ -6232,7 +7481,7 @@ export class AuditoriaService {
       feriasJaIniciadas((sol.metadados ?? {}) as Record<string, unknown>, hojeBrasiliaISO())
     ) {
       throw new BadRequestException(
-        "Estas férias já começaram e parte dos dias já foi gozada: não podem ser canceladas. Use “Alterar” para remarcar apenas os dias ainda não gozados."
+        "Estas férias já começaram e parte dos dias já foi usufruída: não podem ser canceladas. Use “Alterar” para remarcar apenas os dias ainda não usufruídos."
       );
     }
     const rh = await this.rhAutor(keycloakSub);
@@ -6298,7 +7547,7 @@ export class AuditoriaService {
       `Férias de ${funcNome} recusadas pelo chefe`,
       `O chefe ${chefeNome} recusou a programação de férias de ${funcNome} feita pelo RH.` +
         (observacao ? `\n\nJustificativa do chefe: ${observacao}` : "") +
-        "\n\nAjuste a programação em Auditoria → Funcionário → Férias.",
+        "\n\nAjuste a programação em Auditoria → Funcionários → Ver detalhes → Férias.",
       destinatarios
     );
   }
@@ -6332,8 +7581,10 @@ export class AuditoriaService {
     await this.notificacaoService.dispararEvento(
       "FERIAS_RH",
       `Férias de ${nome} aprovadas pelo RH`,
-      `As férias de ${nome} programadas pelo RH foram aprovadas após a assinatura do Aviso ` +
-        `e do Recibo de Férias (apenas informativo).\n\n${periodos}`,
+      (meta.acaoRh === "CONSOLIDADA"
+        ? `O RH registrou como já aprovadas as férias de ${nome}, formalizadas por outros meios `
+        : `As férias de ${nome} programadas pelo RH foram aprovadas `) +
+        `(apenas informativo).\n\n${periodos}`,
       [chefe]
     );
   }
@@ -6403,7 +7654,7 @@ export class AuditoriaService {
           "SOLICITACAO_NOVA_GESTOR",
           `Férias de ${nome} ${particip} pelo RH — aguardando sua aprovação`,
           `O RH (${rhNome}) ${verbo} as férias de ${nome} e a programação aguarda a sua ` +
-            `aprovação.\n\n${detalhe}\n\nAcesse Aprovações para analisar.`,
+            `aprovação.\n\n${detalhe}\n\nAcesse Aprovações → Chefe de Área para analisar.`,
           [chefe]
         );
       } else {
@@ -6510,9 +7761,9 @@ export class AuditoriaService {
     const corpo =
       tipo === "ATESTADO"
         ? `O chefe deu ciência (com assinatura digital) no atestado de ${funcNome} ` +
-          "e o documento aguarda análise do RH.\n\nAcesse o sistema para revisar."
+          "e o documento aguarda análise do RH.\n\nAcesse Aprovações → RH para revisar."
         : `A solicitação de ${tipoLabel} de ${funcNome} foi aprovada pelo chefe ` +
-          "e aguarda análise do RH.\n\nAcesse o sistema para revisar.";
+          "e aguarda análise do RH.\n\nAcesse Aprovações → RH para revisar.";
 
     await this.notificacaoService.dispararEvento(
       "SOLICITACAO_AGUARDANDO_RH",
@@ -6534,7 +7785,7 @@ export class AuditoriaService {
     const corpo =
       `O RH enviou a ${documento} para você.` +
       (observacao ? `\n\nObservação: ${observacao}` : "") +
-      "\n\nAcesse o sistema para visualizar.";
+      "\n\nAcesse Solicitações: a solicitação aparece como “Aguardando seu documento”.";
 
     await this.notificacaoService.dispararEvento("RH_DOCUMENTO_ENVIADO", titulo, corpo, [dest]);
   }

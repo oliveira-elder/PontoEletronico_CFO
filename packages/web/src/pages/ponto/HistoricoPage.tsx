@@ -1,5 +1,6 @@
+import { BadgeLactante } from "../../components/BadgeLactante";
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { nomeArquivoRelatorioMes } from "../../utils/nomeArquivo";
+import { nomeArquivoFolha } from "../../utils/nomeArquivo";
 import { categoriaSemIntervaloAlmoco } from "../../utils/categoriaPonto";
 import {
   observacaoHoraExtra,
@@ -303,6 +304,7 @@ function BannerAssinatura({
   onAssinar: () => void;
 }) {
   const fmtDt = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("pt-BR") : "—");
+  const { user } = useAuth();
   const [visualizar, setVisualizar] = useState(false);
 
   if (assinatura.status === "PENDENTE_FUNCIONARIO") {
@@ -438,7 +440,7 @@ function BannerAssinatura({
             api
               .download(
                 `/ponto/assinaturas/${assinatura.id}/pdf`,
-                nomeArquivoRelatorioMes(assinatura.periodo.mes, assinatura.periodo.ano)
+                nomeArquivoFolha(user?.name, assinatura.periodo.mes, assinatura.periodo.ano)
               )
               .catch((e: unknown) =>
                 alert("Erro ao baixar PDF: " + ((e as Error)?.message ?? "desconhecido"))
@@ -1509,6 +1511,9 @@ export function HistoricoPage() {
   const [saldoMesBanco, setSaldoMesBanco] = useState(0);
   const [saldoAcumuladoMesAnterior, setSaldoAcumuladoMesAnterior] = useState(0);
   const [saldoAcumuladoMesFim, setSaldoAcumuladoMesFim] = useState(0);
+  const [zeragensMes, setZeragensMes] = useState<NonNullable<HistoricoApiResponse["zeragensMes"]>>(
+    []
+  );
   const [ocultarBancoHoras, setOcultarBancoHoras] = useState(false);
   const [registros, setRegistros] = useState<DiaRegistro[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1571,6 +1576,7 @@ export function HistoricoPage() {
           setSaldoMesBanco(data?.saldoMesBanco ?? 0);
           setSaldoAcumuladoMesAnterior(data?.saldoAcumuladoMesAnterior ?? 0);
           setSaldoAcumuladoMesFim(data?.saldoAcumuladoMes ?? 0);
+          setZeragensMes(data?.zeragensMes ?? []);
           setOcultarBancoHoras(
             !!data?.ocultarBancoHoras || categoriaSemVisibilidadeBancoHoras(data?.categoria)
           );
@@ -1612,6 +1618,7 @@ export function HistoricoPage() {
             setSaldoMesBanco(0);
             setSaldoAcumuladoMesAnterior(0);
             setSaldoAcumuladoMesFim(0);
+            setZeragensMes([]);
             setJornadaInfo(JORNADA_PADRAO);
             setRegistros(transformarHistorico([], [], mes, ano));
           }
@@ -1679,7 +1686,7 @@ export function HistoricoPage() {
     try {
       await api.download(
         `/ponto/assinaturas/rascunho-pdf?mes=${mes}&ano=${ano}`,
-        nomeArquivoRelatorioMes(mes, ano, { rascunho: true })
+        nomeArquivoFolha(user?.name, mes, ano, { rascunho: true })
       );
     } catch (e: unknown) {
       alert("Erro ao gerar PDF: " + ((e as Error)?.message ?? "desconhecido"));
@@ -1897,6 +1904,12 @@ export function HistoricoPage() {
             : ""}
         </span>
       )}
+      <BadgeLactante
+        vigencia={jornadaInfo?.lactante}
+        mes={mes}
+        ano={ano}
+        style={BADGE_HISTORICO_STYLE}
+      />
       <span className="badge badge-green" style={BADGE_HISTORICO_STYLE}>
         {totalOK} dias OK
       </span>
@@ -1938,10 +1951,21 @@ export function HistoricoPage() {
           >
             Saldo: {fmtSaldoBanco(saldoMesAjustado)}
           </span>
+          {zeragensMes.map((z) => (
+            <span
+              key={z.data}
+              className="badge badge-gray"
+              style={BADGE_HISTORICO_STYLE}
+              title="Data-marco: o saldo do ciclo que fechou é zerado e um novo ciclo começa"
+            >
+              Zeragem {z.data.split("-").reverse().slice(0, 2).join("/")}:{" "}
+              {fmtSaldoBanco(-z.saldoZeradoMinutos)}
+            </span>
+          ))}
           <span
             className={totalAcumuladoMes >= 0 ? "badge badge-green" : "badge badge-red"}
             style={BADGE_HISTORICO_STYLE}
-            title={`Soma: acumulado de ${labelMesAnterior} + saldo do mês`}
+            title={`Soma: acumulado de ${labelMesAnterior} + saldo do mês${zeragensMes.length ? " − zeragem do ciclo" : ""}`}
           >
             Total: {fmtSaldoBanco(totalAcumuladoMes)}
           </span>
@@ -2468,7 +2492,7 @@ export function HistoricoPage() {
         {[
           {
             cls: "badge-green",
-            label: "OK / OK - Home Office / OK - Híbrido (ciclo de batidas completo)"
+            label: "OK / OK - Home Office / OK - Híbrido - Home Office (ciclo de batidas completo)"
           },
           { cls: "badge-amber", label: "Em andamento (dia de hoje)" },
           { cls: "badge-orange", label: "Inconsistente (registro iniciado e não completado)" },

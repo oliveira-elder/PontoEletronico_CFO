@@ -10,7 +10,26 @@ import { HttpService } from "@nestjs/axios";
 import { firstValueFrom } from "rxjs";
 import { PrismaService } from "../../prisma/prisma.service";
 import { dataBrasiliaISO, hojeBrasiliaISO } from "../../utils/horario-brasilia";
-import { TIPOS_FERIADO, TIPO_ABONO, ehDiaAbonado } from "../../utils/feriado-rotulo";
+import {
+  TIPOS_FERIADO,
+  TIPO_ABONO,
+  ehAbonoParcial,
+  ehDiaAbonado
+} from "../../utils/feriado-rotulo";
+
+function validarMarco(
+  marcoHorario?: string | null,
+  marcoLado?: string | null
+): { marcoHorario: string; marcoLado: "ANTES" | "DEPOIS" } | null {
+  if (!marcoHorario) return null;
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(marcoHorario)) {
+    throw new BadRequestException("Horário do abono parcial inválido (use HH:MM).");
+  }
+  if (marcoLado !== "ANTES" && marcoLado !== "DEPOIS") {
+    throw new BadRequestException("Informe se o abono vale antes ou depois do horário.");
+  }
+  return { marcoHorario, marcoLado };
+}
 
 function validarTipo(tipo: string | undefined) {
   if (tipo !== undefined && !TIPOS_FERIADO.includes(tipo)) {
@@ -19,7 +38,8 @@ function validarTipo(tipo: string | undefined) {
 }
 
 /** Abono do RH é sempre dia inteiro e sempre bloqueia o registro de ponto. */
-const REGRAS_ABONO = { bloqueiaRegistro: true, marcoHorario: null, marcoLado: null };
+/* Abono do RH sempre bloqueia o registro (no parcial, só o período abonado, pelo marco). */
+const REGRAS_ABONO = { bloqueiaRegistro: true };
 
 const DF_FIXOS: { mes: number; dia: number; nome: string }[] = [
   { mes: 4, dia: 28, nome: "Fundação de Brasília" },
@@ -171,6 +191,9 @@ export class FeriadoConfigService implements OnModuleInit {
     if (body.tipo === TIPO_ABONO && !body.nome?.trim()) {
       throw new BadRequestException("Informe o nome exibido no status do abono.");
     }
+    /* Parcial (marco de horário) só no Abono do RH: o feriado convencional é sempre de dia inteiro. */
+    const parcial =
+      body.tipo === TIPO_ABONO ? validarMarco(body.marcoHorario, body.marcoLado) : null;
     return this.prisma.feriadoConfig.create({
       data: {
         data: new Date(`${body.data}T00:00:00.000Z`),
@@ -179,8 +202,8 @@ export class FeriadoConfigService implements OnModuleInit {
         origem: "MANUAL",
         bloqueiaRegistro: body.bloqueiaRegistro ?? true,
         observacao: body.observacao ?? null,
-        marcoHorario: body.marcoHorario ?? null,
-        marcoLado: body.marcoLado ?? null,
+        marcoHorario: parcial?.marcoHorario ?? null,
+        marcoLado: parcial?.marcoLado ?? null,
         ...(body.tipo === TIPO_ABONO ? REGRAS_ABONO : {})
       }
     });
@@ -189,6 +212,8 @@ export class FeriadoConfigService implements OnModuleInit {
   async atualizar(
     id: string,
     body: {
+      /** Nova data civil AAAA-MM-DD (mudar a data do que já está configurado). */
+      data?: string;
       nome?: string;
       tipo?: string;
       bloqueiaRegistro?: boolean;
@@ -199,6 +224,23 @@ export class FeriadoConfigService implements OnModuleInit {
   ) {
     const existe = await this.prisma.feriadoConfig.findUnique({ where: { id } });
     if (!existe) throw new NotFoundException("Feriado não encontrado");
+    let novaData: Date | undefined;
+    if (body.data !== undefined) {
+      novaData = new Date(`${body.data}T00:00:00.000Z`);
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(body.data) ||
+        Number.isNaN(novaData.getTime()) ||
+        novaData.toISOString().slice(0, 10) !== body.data
+      ) {
+        throw new BadRequestException("Data inválida.");
+      }
+      const outro = await this.prisma.feriadoConfig.findUnique({ where: { data: novaData } });
+      if (outro && outro.id !== id) {
+        throw new BadRequestException(
+          `Já existe uma configuração nesta data (${outro.nome}). Edite ou exclua a outra.`
+        );
+      }
+    }
     validarTipo(body.tipo);
     const seraAbono = (body.tipo ?? existe.tipo) === TIPO_ABONO;
     if (seraAbono && body.nome !== undefined && !body.nome.trim()) {
@@ -207,12 +249,25 @@ export class FeriadoConfigService implements OnModuleInit {
     return this.prisma.feriadoConfig.update({
       where: { id },
       data: {
+        ...(novaData && { data: novaData }),
         ...(body.nome !== undefined && { nome: body.nome }),
         ...(body.tipo !== undefined && { tipo: body.tipo }),
         ...(body.bloqueiaRegistro !== undefined && { bloqueiaRegistro: body.bloqueiaRegistro }),
         ...(body.observacao !== undefined && { observacao: body.observacao || null }),
-        ...("marcoHorario" in body && { marcoHorario: body.marcoHorario ?? null }),
-        ...("marcoLado" in body && { marcoLado: body.marcoLado ?? null }),
+        ...(("marcoHorario" in body || "marcoLado" in body || body.tipo !== undefined) &&
+          (() => {
+            /* Marco só no Abono do RH; feriado legado já parcial mantém o que tem até ser editado. */
+            if (seraAbono) {
+              const p = validarMarco(
+                "marcoHorario" in body ? body.marcoHorario : existe.marcoHorario,
+                "marcoLado" in body ? body.marcoLado : existe.marcoLado
+              );
+              return { marcoHorario: p?.marcoHorario ?? null, marcoLado: p?.marcoLado ?? null };
+            }
+            return "marcoHorario" in body && !existe.marcoHorario
+              ? { marcoHorario: null, marcoLado: null }
+              : {};
+          })()),
         ...(seraAbono ? REGRAS_ABONO : {})
       }
     });
@@ -238,6 +293,7 @@ export class FeriadoConfigService implements OnModuleInit {
   async isBloqueado(data: Date): Promise<{
     bloqueado: boolean;
     abono?: boolean;
+    abonoParcial?: boolean;
     nome?: string;
     marcoHorario?: string | null;
     marcoLado?: string | null;
@@ -250,6 +306,7 @@ export class FeriadoConfigService implements OnModuleInit {
       return {
         bloqueado: true,
         abono: ehDiaAbonado(f),
+        abonoParcial: ehAbonoParcial(f),
         nome: f.nome,
         marcoHorario: f.marcoHorario,
         marcoLado: f.marcoLado

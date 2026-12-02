@@ -1,7 +1,7 @@
 import {
   contentDispositionAnexo,
-  nomeArquivoRelatorioCiclo,
-  nomeArquivoRelatorioMes
+  nomeArquivoFolha,
+  nomeArquivoRelatorioCiclo
 } from "../../utils/nome-arquivo";
 import {
   Controller,
@@ -24,8 +24,9 @@ import { Response } from "express";
 import { AuthGuard } from "@nestjs/passport";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
-import { PermissaoRhGuard } from "../auth/permissao-rh.guard";
+import { PermissaoRhGuard, exigirRecursoRh } from "../auth/permissao-rh.guard";
 import { RecursoRh } from "../auth/recurso-rh.decorator";
+import { PrismaService } from "../../prisma/prisma.service";
 import { AssinaturaService, SignatureMeta } from "./assinatura.service";
 import { metaRequisicao, type RequisicaoComIp } from "../../utils/ip-requisicao";
 
@@ -150,10 +151,11 @@ export class AssinaturaController {
     @Res() res: import("express").Response
   ) {
     const pdf = await this.assinaturaService.gerarRascunhoPdf(req.user.sub, mes, ano);
+    const nomePessoa = await this.assinaturaService.nomeDoUsuario(req.user.sub);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
       "Content-Disposition",
-      contentDispositionAnexo(nomeArquivoRelatorioMes(mes, ano, { rascunho: true }))
+      contentDispositionAnexo(nomeArquivoFolha(nomePessoa, mes, ano, { rascunho: true }))
     );
     res.send(pdf);
   }
@@ -175,7 +177,11 @@ export class AssinaturaController {
     if (!pertence) throw new ForbiddenException("Este PDF não pertence ao seu quadro");
 
     const pdf = await this.assinaturaService.gerarPdfQuadro(id);
-    const filename = nomeArquivoRelatorioMes(assinatura.periodo.mes, assinatura.periodo.ano);
+    const filename = nomeArquivoFolha(
+      assinatura.periodo.funcionario.user?.name,
+      assinatura.periodo.mes,
+      assinatura.periodo.ano
+    );
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", contentDispositionAnexo(filename));
@@ -188,17 +194,39 @@ export class AssinaturaController {
 @Controller("auditoria")
 @UseGuards(AuthGuard("jwt"), RolesGuard, PermissaoRhGuard)
 export class AssinaturaAuditoriaController {
-  constructor(private readonly assinaturaService: AssinaturaService) {}
+  constructor(
+    private readonly assinaturaService: AssinaturaService,
+    private readonly prisma: PrismaService
+  ) {}
 
   /* Gestor — listar e assinar */
 
   @Get("gestao/assinaturas")
-  @Roles("GESTOR_APROVACAO", "gestor", "ponto-admin", "PONTO_ADMIN")
-  getAssinaturasGestor(@Req() req: AuthRequest, @Query("status") status?: string) {
+  @Roles("GESTOR_APROVACAO", "gestor", "ponto-admin", "PONTO_ADMIN", "RH_AUDITORIA")
+  async getAssinaturasGestor(@Req() req: AuthRequest, @Query("status") status?: string) {
+    const roles = req.user.roles ?? [];
+    const temRoleGestor = roles.includes("gestor") || roles.includes("GESTOR_APROVACAO");
+    /* RH que não é chefe: vê os quadros de todos, só para consulta (assinar/rejeitar continua
+       restrito aos papéis de chefe). */
+    let observador =
+      !req.user.isSuperAdmin &&
+      !temRoleGestor &&
+      !roles.some((r) => r === "ponto-admin" || r === "PONTO_ADMIN") &&
+      roles.includes("RH_AUDITORIA");
+    if (observador) {
+      const chefe = await this.prisma.funcionario.findFirst({
+        where: { user: { externalId: req.user.sub }, isManager: true },
+        select: { id: true }
+      });
+      if (chefe) observador = false;
+      else {
+        await exigirRecursoRh(this.prisma, req.user, ["RH_AUDITORIA"], "auditoria.validacoes");
+      }
+    }
     return this.assinaturaService.getAssinaturasGestor(
       req.user.sub,
-      req.user.isSuperAdmin ?? false,
-      req.user.roles.includes("gestor") || req.user.roles.includes("GESTOR_APROVACAO"),
+      (req.user.isSuperAdmin ?? false) || observador,
+      temRoleGestor,
       status
     );
   }
@@ -328,8 +356,7 @@ export class AssinaturaAuditoriaController {
     const nomePessoa = (
       assinatura?.periodo?.funcionario as { user?: { name?: string } } | undefined
     )?.user?.name;
-    /* Documento de outra pessoa: o nome vai no arquivo para não colidir. */
-    const filename = nomeArquivoRelatorioMes(mes, ano, { nomePessoa });
+    const filename = nomeArquivoFolha(nomePessoa, mes, ano);
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", contentDispositionAnexo(filename));

@@ -11,7 +11,11 @@ import {
   NotFoundException,
   Optional
 } from "@nestjs/common";
-import { registrarMudancaModalidade } from "../../utils/modalidade-historico";
+import {
+  NOMES_DIA_SEMANA,
+  normalizarDiasHibrido,
+  registrarMudancaModalidade
+} from "../../utils/modalidade-historico";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import {
   AtividadeTipo,
@@ -20,7 +24,15 @@ import {
   TipoRequerimentoCadastro
 } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
-import { dataCivilISO, hojeBrasiliaISO, intervaloDiaBrasilia } from "../../utils/horario-brasilia";
+import {
+  dataCivilISO,
+  hojeBrasiliaISO,
+  intervaloDiaBrasilia,
+  somarDiasCivil
+} from "../../utils/horario-brasilia";
+import { excecaoVigenteEm, resolverExcecaoRegistroPonto } from "../../utils/registro-ponto-excecao";
+import { validarLactante } from "../../utils/lactante";
+import { proximoFimContrato, ROTULO_ORIGEM_FIM_CONTRATO } from "../../utils/fim-contrato";
 import { NotificacaoService } from "../notificacao/notificacao.service";
 import {
   SEM_ALTA_ADMINISTRACAO,
@@ -29,6 +41,7 @@ import {
   type SituacaoRegistroPonto
 } from "../../utils/categoria-jornada";
 import {
+  antecipaInicioExcecaoRegistroPonto,
   ensureCategoriaHistorico,
   registrarMudancaSituacao
 } from "../../utils/categoria-historico";
@@ -108,6 +121,15 @@ export type CamposSimplesFuncionario = Partial<{
   isFiscal: boolean;
   valeTransporte: boolean;
   registroPontoObrigatorio: boolean | null;
+  registroPontoInicio: string | null;
+  registroPontoFim: string | null;
+  /** Lactante (CLT art. 396): só para sexo feminino; início e duração informados por funcionária. */
+  lactante: boolean;
+  lactanteNascimentoFilho: string | null;
+  lactanteInicio: string | null;
+  lactanteDuracao: number | null;
+  lactanteDuracaoUnidade: string | null;
+  lactanteProrrogadoAte: string | null;
   /** Nível do cargo (só efetivo/concursado). */
   nivelCargo: "MEDIO" | "SUPERIOR" | "TECNICO" | null;
   cargoData: string | null;
@@ -142,7 +164,8 @@ const CAMPOS_TEXTO_SIMPLES = [
   "cessaoOrgaoOrigem",
   "cessaoOrgaoDestino",
   "observacoes",
-  "observacaoCargo"
+  "observacaoCargo",
+  "lactanteDuracaoUnidade"
 ] as const;
 
 const CAMPOS_DATA_SIMPLES = [
@@ -153,10 +176,15 @@ const CAMPOS_DATA_SIMPLES = [
   "contratoInicio",
   "contratoTermino",
   "cessaoInicio",
-  "cessaoFim"
+  "cessaoFim",
+  "registroPontoInicio",
+  "registroPontoFim",
+  "lactanteNascimentoFilho",
+  "lactanteInicio",
+  "lactanteProrrogadoAte"
 ] as const;
 
-const CAMPOS_BOOLEAN_SIMPLES = ["isFiscal", "valeTransporte", "cedido"] as const;
+const CAMPOS_BOOLEAN_SIMPLES = ["isFiscal", "valeTransporte", "cedido", "lactante"] as const;
 
 /**
  * Cessão marcada (só Efetivo/CONCURSADO): início e órgãos são obrigatórios; o fim é
@@ -186,6 +214,70 @@ function validarCessao(v: {
   }
 }
 
+type LactanteAtual = {
+  genero?: string | null;
+  categoria?: string | null;
+  lactante?: boolean | null;
+  lactanteNascimentoFilho?: Date | null;
+  lactanteInicio?: Date | null;
+  lactanteDuracao?: number | null;
+  lactanteDuracaoUnidade?: string | null;
+  lactanteProrrogadoAte?: Date | null;
+};
+
+/**
+ * Lactante (CLT art. 396): valida e normaliza os campos em `data` (mutando-o). Só mexe quando
+ * algum campo relacionado (ou gênero/categoria) vem na requisição. Sair de "Feminino" desliga o
+ * benefício sem erro; marcar para quem não é feminino é recusado.
+ */
+function normalizarLactanteNoCadastro(
+  data: CamposSimplesFuncionario & { categoria?: string },
+  atual: LactanteAtual | null
+): void {
+  const mexeu =
+    data.lactante !== undefined ||
+    data.lactanteNascimentoFilho !== undefined ||
+    data.lactanteInicio !== undefined ||
+    data.lactanteDuracao !== undefined ||
+    data.lactanteDuracaoUnidade !== undefined ||
+    data.lactanteProrrogadoAte !== undefined ||
+    data.genero !== undefined ||
+    (data.categoria !== undefined && data.categoria !== atual?.categoria);
+  if (!mexeu) return;
+  const genero = data.genero !== undefined ? data.genero : (atual?.genero ?? null);
+  const categoria = data.categoria ?? atual?.categoria ?? null;
+  const iso = (d: Date | null | undefined) => (d ? dataCivilISO(d) : null);
+  let marcado = data.lactante !== undefined ? !!data.lactante : !!atual?.lactante;
+  if (data.lactante === undefined && genero !== "Feminino") marcado = false;
+  const r = validarLactante({
+    lactante: marcado,
+    genero,
+    categoria,
+    nascimentoFilho:
+      data.lactanteNascimentoFilho !== undefined
+        ? data.lactanteNascimentoFilho
+        : iso(atual?.lactanteNascimentoFilho),
+    inicio: data.lactanteInicio !== undefined ? data.lactanteInicio : iso(atual?.lactanteInicio),
+    duracao: data.lactanteDuracao !== undefined ? data.lactanteDuracao : atual?.lactanteDuracao,
+    unidade:
+      data.lactanteDuracaoUnidade !== undefined
+        ? data.lactanteDuracaoUnidade
+        : atual?.lactanteDuracaoUnidade,
+    prorrogadoAte:
+      data.lactanteProrrogadoAte !== undefined
+        ? data.lactanteProrrogadoAte
+        : iso(atual?.lactanteProrrogadoAte),
+    hoje: hojeBrasiliaISO()
+  });
+  if ("erro" in r) throw new BadRequestException(r.erro);
+  data.lactante = r.lactante;
+  data.lactanteNascimentoFilho = r.nascimentoFilho;
+  data.lactanteInicio = r.inicio;
+  data.lactanteDuracao = r.duracao;
+  data.lactanteDuracaoUnidade = r.unidade;
+  data.lactanteProrrogadoAte = r.prorrogadoAte;
+}
+
 function mapCamposSimples(data: CamposSimplesFuncionario): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of CAMPOS_TEXTO_SIMPLES) {
@@ -209,6 +301,7 @@ function mapCamposSimples(data: CamposSimplesFuncionario): Record<string, unknow
   if (data.registroPontoObrigatorio !== undefined) {
     out.registroPontoObrigatorio = data.registroPontoObrigatorio;
   }
+  if (data.lactanteDuracao !== undefined) out.lactanteDuracao = data.lactanteDuracao ?? null;
   if (data.bolsaAuxilio !== undefined) {
     out.bolsaAuxilio =
       data.bolsaAuxilio === null || data.bolsaAuxilio === "" ? null : data.bolsaAuxilio;
@@ -251,7 +344,7 @@ function nomesDeCargo(cargos: string[]): (cargo: string) => string | null {
 }
 
 const MSG_ALTA_ADM_SO_PELO_FLUXO =
-  "A categoria Alta Administração (sem matrícula) só entra por solicitação autorizada pelo Super Administrador em Sistema → Alta Administração.";
+  "A categoria Alta Administração (sem matrícula) só entra por solicitação autorizada pelo Super Administrador em Start / Super Admin → Alta Administração.";
 const SUBCATEGORIAS_ALTA_ADM = [
   "PRESIDENTE",
   "VICE_PRESIDENTE",
@@ -630,7 +723,7 @@ export class GestaoService {
     const erroCpf = mensagemCpfObrigatorio(data.cpf);
     if (erroCpf) throw new BadRequestException(erroCpf);
     /* Quem não tem matrícula só pode ser Alta Administração, e essa categoria só nasce pela solicitação
-       autorizada pelo Super Admin (Sistema → Alta Administração): nunca pelo cadastro comum. */
+       autorizada pelo Super Admin (Start / Super Admin → Alta Administração): nunca pelo cadastro comum. */
     if ((data.categoria as string) === "ALTA_ADMINISTRACAO") {
       throw new BadRequestException(MSG_ALTA_ADM_SO_PELO_FLUXO);
     }
@@ -644,6 +737,25 @@ export class GestaoService {
       cessaoOrgaoOrigem: data.cessaoOrgaoOrigem ?? null,
       cessaoOrgaoDestino: data.cessaoOrgaoDestino ?? null
     });
+    if (data.registroPontoObrigatorio === true && data.categoria !== "ASSESSOR") {
+      throw new BadRequestException("A opção de registrar ponto vale apenas para o Comissionado.");
+    }
+    if (data.categoria === "ASSESSOR" && data.registroPontoObrigatorio === true) {
+      const r = resolverExcecaoRegistroPonto({
+        marcado: true,
+        inicio: data.registroPontoInicio,
+        fim: data.registroPontoFim,
+        hoje: hojeBrasiliaISO()
+      });
+      if ("erro" in r) throw new BadRequestException(r.erro);
+      data.registroPontoObrigatorio = r.efetivo ? true : null;
+      data.registroPontoInicio = r.inicio;
+      data.registroPontoFim = r.fim;
+    } else {
+      data.registroPontoInicio = null;
+      data.registroPontoFim = null;
+    }
+    normalizarLactanteNoCadastro(data, null);
     const funcionario = await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: { name: data.nome, email: data.email }
@@ -817,6 +929,49 @@ export class GestaoService {
     }
 
     const categoriaFinal = (categoria ?? func.categoria) as CategoriaFuncional;
+    /* Exceção "registra ponto" é exclusiva do Comissionado: outra categoria nunca fica com ela. */
+    if (data.registroPontoObrigatorio === true && categoriaFinal !== "ASSESSOR") {
+      throw new BadRequestException("A opção de registrar ponto vale apenas para o Comissionado.");
+    }
+    if (categoriaFinal !== "ASSESSOR") {
+      if (func.registroPontoObrigatorio === true && data.registroPontoObrigatorio === undefined) {
+        data.registroPontoObrigatorio = null;
+      }
+      if (func.registroPontoInicio || func.registroPontoFim) {
+        data.registroPontoInicio = null;
+        data.registroPontoFim = null;
+      }
+    } else if (
+      data.registroPontoObrigatorio !== undefined ||
+      data.registroPontoInicio !== undefined ||
+      data.registroPontoFim !== undefined
+    ) {
+      const marcado =
+        data.registroPontoObrigatorio !== undefined
+          ? data.registroPontoObrigatorio === true
+          : func.registroPontoObrigatorio === true || !!func.registroPontoInicio;
+      const r = resolverExcecaoRegistroPonto({
+        marcado,
+        inicio:
+          data.registroPontoInicio !== undefined
+            ? data.registroPontoInicio
+            : func.registroPontoInicio
+              ? dataCivilISO(func.registroPontoInicio)
+              : null,
+        fim:
+          data.registroPontoFim !== undefined
+            ? data.registroPontoFim
+            : func.registroPontoFim
+              ? dataCivilISO(func.registroPontoFim)
+              : null,
+        hoje: hojeBrasiliaISO()
+      });
+      if ("erro" in r) throw new BadRequestException(r.erro);
+      data.registroPontoObrigatorio = r.efetivo ? true : null;
+      data.registroPontoInicio = r.inicio;
+      data.registroPontoFim = r.fim;
+    }
+    normalizarLactanteNoCadastro(data, func as LactanteAtual);
     /* Alta Administração: sem matrícula, sem migração de/para outras categorias (sem "porta dos fundos"
        para ponto, banco de horas e matrícula). */
     if (categoriaFinal === "ALTA_ADMINISTRACAO" && func.categoria !== "ALTA_ADMINISTRACAO") {
@@ -824,7 +979,7 @@ export class GestaoService {
     }
     if (func.categoria === "ALTA_ADMINISTRACAO" && categoriaFinal !== "ALTA_ADMINISTRACAO") {
       throw new BadRequestException(
-        "A Alta Administração entrou sem matrícula e não pode mudar de categoria. Para encerrar o acesso, use a revogação em Sistema → Alta Administração."
+        "A Alta Administração entrou sem matrícula e não pode mudar de categoria. Para encerrar o acesso, use a revogação em Start / Super Admin → Alta Administração."
       );
     }
     if (func.categoria === "ALTA_ADMINISTRACAO" && ativo === true && !func.ativo) {
@@ -834,7 +989,7 @@ export class GestaoService {
       });
       if (!vigente) {
         throw new BadRequestException(
-          "Acesso revogado: a reativação exige nova solicitação autorizada em Sistema → Alta Administração."
+          "Acesso revogado: a reativação exige nova solicitação autorizada em Start / Super Admin → Alta Administração."
         );
       }
     }
@@ -984,7 +1139,10 @@ export class GestaoService {
               isFiscal: fiscalFinal,
               registroPontoObrigatorio: overrideFinal ?? null
             },
-            undefined,
+            /* Exceção ligada agora: o ponto vale já no dia de início (e não só no dia seguinte). */
+            overrideFinal === true && func.registroPontoObrigatorio !== true
+              ? somarDiasCivil(hojeBrasiliaISO(), -1)
+              : undefined,
             {
               isFiscal: func.isFiscal,
               registroPontoObrigatorio: func.registroPontoObrigatorio ?? null
@@ -1020,6 +1178,10 @@ export class GestaoService {
           if (eraSemRegistro && seraComRegistro && !func.pontoObrigatorioDesde) {
             funcUpdate.pontoObrigatorioDesde = new Date(`${desdeNova}T12:00:00-03:00`);
           }
+        } else if (overrideFinal === true && func.registroPontoObrigatorio === true) {
+          /* Exceção gravada pela regra antiga (obrigação só no dia seguinte): ao salvar de novo, o
+             início passa a valer já na data de início da exceção. */
+          await antecipaInicioExcecaoRegistroPonto(tx, id);
         }
         if (categoria !== undefined) funcUpdate.categoria = categoriaFinal;
         if (isManager !== undefined) funcUpdate.isManager = isManagerFinal;
@@ -1040,11 +1202,13 @@ export class GestaoService {
           /* Histórico ANTES de alterar (seed usa a modalidade antiga): vale daqui para frente. */
           await registrarMudancaModalidade(tx, id, {
             homeOffice: modoHomeOffice ?? func.modoHomeOffice,
-            hibrido: modoHibridoLocal ?? func.modoHibridoLocal
+            hibrido: modoHibridoLocal ?? func.modoHibridoLocal,
+            hibridoDias: func.hibridoDias
           });
         }
         if (modoHomeOffice !== undefined) funcUpdate.modoHomeOffice = modoHomeOffice;
         if (modoHibridoLocal !== undefined) funcUpdate.modoHibridoLocal = modoHibridoLocal;
+        if (modoHibridoLocal === false || modoHomeOffice === true) funcUpdate.hibridoDias = [];
         if (supervisorEstagioId !== undefined || categoria !== undefined) {
           funcUpdate.supervisorEstagioId = isEstagio
             ? supervisorEstagioId !== undefined
@@ -1163,7 +1327,7 @@ export class GestaoService {
       throw new BadRequestException("A data fim deve ser igual ou posterior à data início.");
     }
     if (substitutoId === titularId) {
-      throw new BadRequestException("O gerente não pode ser substituto de si mesmo.");
+      throw new BadRequestException("O chefe não pode ser substituto de si mesmo.");
     }
 
     const substituto = await this.prisma.funcionario.findUnique({
@@ -1276,7 +1440,7 @@ export class GestaoService {
 
   @Cron(CronExpression.EVERY_DAY_AT_1AM)
   async cronSubstituicoes() {
-    this.logger.log("Processando substituições de gerente…");
+    this.logger.log("Processando substituições de chefe…");
     await this.processarSubstituicoesPendentes();
   }
 
@@ -1308,6 +1472,35 @@ export class GestaoService {
     }
     if (pendentes.length) {
       this.logger.log(`Desligamentos agendados aplicados: ${pendentes.length}`);
+    }
+  }
+
+  /**
+   * Exceção do Comissionado ("registra ponto") por período: liga no dia de início e desliga
+   * depois do fim, pelo mesmo caminho da edição (histórico de situação incluído).
+   */
+  @Cron("5 1 * * *", { timeZone: "America/Sao_Paulo" })
+  async cronExcecaoRegistroPonto() {
+    const hoje = hojeBrasiliaISO();
+    const candidatos = await this.prisma.funcionario.findMany({
+      where: { ativo: true, categoria: "ASSESSOR", registroPontoInicio: { not: null } },
+      select: {
+        id: true,
+        registroPontoObrigatorio: true,
+        registroPontoInicio: true,
+        registroPontoFim: true
+      }
+    });
+    for (const f of candidatos) {
+      const deveEstar = excecaoVigenteEm(
+        hoje,
+        f.registroPontoInicio ? dataCivilISO(f.registroPontoInicio) : null,
+        f.registroPontoFim ? dataCivilISO(f.registroPontoFim) : null
+      );
+      if (deveEstar === (f.registroPontoObrigatorio === true)) continue;
+      await this.updateFuncionario(f.id, { registroPontoObrigatorio: true }).catch((e) =>
+        this.logger.error(`Falha ao aplicar exceção de registro de ponto (${f.id}): ${e}`)
+      );
     }
   }
 
@@ -1500,16 +1693,61 @@ export class GestaoService {
     });
   }
 
-  async setModalidade(funcionarioId: string, modoHomeOffice: boolean, modoHibridoLocal: boolean) {
+  async setModalidade(
+    funcionarioId: string,
+    modoHomeOffice: boolean,
+    modoHibridoLocal: boolean,
+    hibridoDiasEntrada?: number[]
+  ) {
+    const hibrido = modoHibridoLocal && !modoHomeOffice;
+    const atual = await this.prisma.funcionario.findUnique({
+      where: { id: funcionarioId },
+      select: { hibridoDias: true }
+    });
+    /* Sem o campo (cliente antigo) mantém os dias já gravados. */
+    const hibridoDias = hibrido
+      ? normalizarDiasHibrido(hibridoDiasEntrada ?? atual?.hibridoDias ?? [])
+      : [];
+    if (hibrido && hibridoDiasEntrada !== undefined) {
+      const cfg = await this.prisma.configuracaoSistema.findUnique({
+        where: { id: "singleton" },
+        select: { hibridoMaxDiasSemana: true, diasUteis: true }
+      });
+      const max = cfg?.hibridoMaxDiasSemana ?? 2;
+      if (hibridoDias.length === 0) {
+        throw new BadRequestException(
+          "Híbrido: marque ao menos um dia da semana para home office."
+        );
+      }
+      if (hibridoDias.length > max) {
+        throw new BadRequestException(
+          `Híbrido: no máximo ${max} dia${max > 1 ? "s" : ""} por semana (regra global em Configurações).`
+        );
+      }
+      let uteis: boolean[] = [false, true, true, true, true, true, false];
+      try {
+        const lido = JSON.parse(cfg?.diasUteis ?? "[]");
+        if (Array.isArray(lido) && lido.length === 7) uteis = lido.map(Boolean);
+      } catch {
+        /* mantém o padrão */
+      }
+      const invalido = hibridoDias.find((d) => !uteis[d]);
+      if (invalido !== undefined) {
+        throw new BadRequestException(
+          `Híbrido: ${NOMES_DIA_SEMANA[invalido]} não é dia útil de trabalho.`
+        );
+      }
+    }
     /* A modalidade vale daqui para frente: o histórico guarda a anterior para os dias passados. */
     return this.prisma.$transaction(async (tx) => {
       await registrarMudancaModalidade(tx, funcionarioId, {
         homeOffice: modoHomeOffice,
-        hibrido: modoHibridoLocal
+        hibrido: modoHibridoLocal,
+        hibridoDias
       });
       return tx.funcionario.update({
         where: { id: funcionarioId },
-        data: { modoHomeOffice, modoHibridoLocal }
+        data: { modoHomeOffice, modoHibridoLocal, hibridoDias }
       });
     });
   }
@@ -1724,20 +1962,30 @@ export class GestaoService {
       Date.parse(`${hoje}T12:00:00-03:00`) + contratoAvisoDias * 24 * 3600 * 1000
     );
     const limiteAvisoIso = dataCivilISO(limiteAviso);
+    /* O aviso usa a data que ocorrer primeiro: término do contrato/curso, desligamento agendado
+       ou fim da lotação. `contratoTermino` na resposta é essa data efetiva (compatível com a tela). */
     const contratosAVencer = ativos
-      .filter(
-        (f) =>
-          (f.categoria === "ESTAGIARIO" || f.categoria === "MENOR_APRENDIZ") &&
-          f.contratoTermino &&
-          dataCivilISO(f.contratoTermino) >= hoje &&
-          dataCivilISO(f.contratoTermino) <= limiteAvisoIso
-      )
-      .map((f) => ({
-        nome: f.user?.name ?? f.matricula ?? f.id,
-        matricula: f.matricula,
-        categoria: f.categoria,
-        contratoTermino: dataCivilISO(f.contratoTermino!)
-      }))
+      .filter((f) => f.categoria === "ESTAGIARIO" || f.categoria === "MENOR_APRENDIZ")
+      .flatMap((f) => {
+        const prox = proximoFimContrato(
+          {
+            contratoTermino: f.contratoTermino ? dataCivilISO(f.contratoTermino) : null,
+            dataDesligamento: f.dataDesligamento ? dataCivilISO(f.dataDesligamento) : null,
+            lotacaoTermino: f.lotacaoTermino ? dataCivilISO(f.lotacaoTermino) : null
+          },
+          hoje
+        );
+        if (!prox || prox.data > limiteAvisoIso) return [];
+        return [
+          {
+            nome: f.user?.name ?? f.matricula ?? f.id,
+            matricula: f.matricula,
+            categoria: f.categoria,
+            contratoTermino: prox.data,
+            origem: ROTULO_ORIGEM_FIM_CONTRATO[prox.origem]
+          }
+        ];
+      })
       .sort((a, b) => a.contratoTermino.localeCompare(b.contratoTermino));
 
     // ── Cobertura de chefes por lotação ──

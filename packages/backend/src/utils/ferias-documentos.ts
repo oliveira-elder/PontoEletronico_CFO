@@ -5,6 +5,7 @@
  * Lembretes ao funcionário: 1 por semana e, nos últimos 4 dias do prazo (incluindo o último), 1 por dia.
  */
 import { diasCorridos, somarDiasIso } from "./ferias-regras";
+import { dataCivilISO, dataCivilPeriodo } from "./horario-brasilia";
 
 export type TipoDocumentoFerias = "AVISO" | "RECIBO" | "OUTROS";
 export type SituacaoDocumentoFerias = "ENVIADO" | "ASSINADO" | "REJEITADO";
@@ -118,6 +119,97 @@ export function precisaAlertaVencidoRh(
   if (ult === hojeIso) return false;
   if (!ult) return true;
   return diasCorridos(ult, hojeIso) - 1 >= INTERVALO_LEMBRETE_SEMANAL;
+}
+
+/* ─── Documentos por período e dispensa (férias formalizadas por outros meios) ─── */
+
+export interface PeriodoFerias {
+  ordem: number;
+  inicio: string;
+  fim: string;
+}
+
+export interface DispensaDocumentos {
+  observacao: string;
+  porNome?: string | null;
+  porUserId?: string | null;
+  em?: string | null;
+}
+
+type Meta = Record<string, unknown> | null | undefined;
+
+/** Períodos de gozo em ordem cronológica (ordem 1, 2, 3…). */
+export function periodosDeFerias(meta: Meta): PeriodoFerias[] {
+  const lista = Array.isArray(meta?.periodos)
+    ? (meta!.periodos as Array<{ dataInicio?: string; dataFim?: string }>)
+    : [];
+  return lista
+    .map((p) => ({
+      inicio: dataCivilPeriodo(String(p.dataInicio ?? "")),
+      fim: dataCivilPeriodo(String(p.dataFim ?? p.dataInicio ?? ""))
+    }))
+    .filter((p) => p.inicio && p.fim)
+    .sort((a, b) => (a.inicio < b.inicio ? -1 : 1))
+    .map((p, i) => ({ ordem: i + 1, ...p }));
+}
+
+/**
+ * Dispensa de Aviso/Recibo de um período (null = documentos exigidos). Consolidações feitas antes de
+ * existir o campo valem como dispensa dos períodos já iniciados na data do registro.
+ */
+export function dispensaDoPeriodo(meta: Meta, ordem: number): DispensaDocumentos | null {
+  const gravadas = meta?.dispensaDocumentos as Record<string, DispensaDocumentos> | undefined;
+  if (gravadas) return gravadas[String(ordem)] ?? null;
+  if (meta?.acaoRh !== "CONSOLIDADA") return null;
+  const registro = meta.aprovadaSemFluxo as { em?: string; justificativa?: string } | undefined;
+  const periodo = periodosDeFerias(meta).find((p) => p.ordem === ordem);
+  if (!periodo || !registro?.em) return null;
+  if (periodo.inicio > dataCivilISO(new Date(registro.em))) return null;
+  return {
+    observacao: registro.justificativa ?? String(meta.justificativaRh ?? ""),
+    porNome: (meta.rhNome as string | undefined) ?? null,
+    em: registro.em
+  };
+}
+
+/** Documentos de um período: o 1º fica em `documentosFerias`; os demais, na rodada. */
+export function documentosDoPeriodo<T extends DocumentoFeriasBase>(meta: Meta, ordem: number): T[] {
+  if (ordem === 1) {
+    return Array.isArray(meta?.documentosFerias) ? (meta!.documentosFerias as T[]) : [];
+  }
+  const rodadas = meta?.rodadasFerias as Record<string, { documentos?: T[] }> | undefined;
+  return rodadas?.[String(ordem)]?.documentos ?? [];
+}
+
+/** Aviso e/ou Recibo ainda não anexados, com o prazo de cada um. */
+export function documentosFaltantes(
+  meta: Meta,
+  periodo: PeriodoFerias
+): Array<{ tipo: "AVISO" | "RECIBO"; prazo: string }> {
+  const docs = documentosDoPeriodo(meta, periodo.ordem);
+  return (["AVISO", "RECIBO"] as const)
+    .filter((tipo) => !docs.some((d) => d.tipo === tipo))
+    .map((tipo) => ({ tipo, prazo: prazoDocumento(tipo, periodo)! }));
+}
+
+/**
+ * Lembrar o RH hoje de anexar documentos? Começa `janelaDias` antes do período; semanal; diário nos
+ * últimos 4 dias do prazo; depois de vencido volta a semanal. Nunca 2x no mesmo dia.
+ */
+export function precisaCobrarRh(
+  ultimoLembrete: string | null | undefined,
+  prazo: string,
+  inicioPeriodo: string,
+  hojeIso: string,
+  janelaDias: number
+): boolean {
+  if (hojeIso < somarDiasIso(inicioPeriodo, -janelaDias)) return false;
+  const ultimo = ultimoLembrete?.slice(0, 10);
+  if (!ultimo) return true;
+  if (ultimo === hojeIso) return false;
+  const dias = diasParaPrazo(prazo, hojeIso);
+  if (dias >= 0 && dias <= DIAS_LEMBRETE_DIARIO - 1) return true;
+  return diasCorridos(ultimo, hojeIso) - 1 >= INTERVALO_LEMBRETE_SEMANAL;
 }
 
 export { somarDiasIso };

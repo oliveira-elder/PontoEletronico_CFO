@@ -404,7 +404,7 @@ export const esqueciRegistrar: Roteiro = {
           }
         />
       </Shell>
-      {e.modal && !e.sucesso && (
+      {!!e.modal && !e.sucesso && (
         <Janela
           titulo={e.tipo === "CORRECAO_PONTO" ? "🕐 Correção de Ponto" : "Nova Solicitação"}
           voltar={e.tipo === "CORRECAO_PONTO"}
@@ -412,7 +412,7 @@ export const esqueciRegistrar: Roteiro = {
           {e.tipo === "CORRECAO_PONTO" ? <FormCorrecao e={e} /> : <Seletor />}
         </Janela>
       )}
-      {e.sucesso && (
+      {!!e.sucesso && (
         <SucessoJanela titulo="Solicitação enviada!" texto="Aguardando análise do chefe." />
       )}
     </>

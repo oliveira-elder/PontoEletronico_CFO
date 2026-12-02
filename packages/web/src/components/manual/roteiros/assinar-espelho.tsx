@@ -326,7 +326,7 @@ export const assinarEspelho: Roteiro = {
       <Shell ativo="historico" e={e}>
         <Historico e={e} />
       </Shell>
-      {e.modal && <ModalAssinar />}
+      {!!e.modal && <ModalAssinar />}
     </>
   ),
   passos: [

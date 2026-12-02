@@ -76,8 +76,8 @@ const prisma = {
   );
   categoria.v = "CONCURSADO";
   ok(
-    "usuário com matrícula passa (Gerente de RH)",
-    (await guard.canActivate(ctx({ sub: "gerente", roles: ["ponto-admin"] }))) === true
+    "usuário com matrícula passa (Chefe de RH)",
+    (await guard.canActivate(ctx({ sub: "chefe", roles: ["ponto-admin"] }))) === true
   );
   console.log(falhas ? `RESULTADO: ${falhas} falha(s)` : "RESULTADO: tudo OK");
   process.exit(falhas ? 1 : 0);

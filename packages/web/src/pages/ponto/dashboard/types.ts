@@ -67,7 +67,10 @@ export interface GestaoDashboardStats {
     nome: string;
     matricula: string | null;
     categoria: string;
+    /** Data efetiva do aviso: a que ocorrer primeiro (contrato/curso, desligamento ou fim da lotação). */
     contratoTermino: string;
+    /** Qual data originou o aviso. */
+    origem?: string;
   }[];
   /** Antecedência (dias) configurada para o aviso de fim de contrato. */
   contratoAvisoDias?: number;
@@ -169,7 +172,7 @@ export const LABEL_STATUS_SOLICITACAO: Record<string, string> = {
   PENDENTE: "Pendente",
   AGUARDANDO_RH: "Aguardando RH",
   AGUARDANDO_DOCUMENTO_FUNCIONARIO: "Aguard. Documento",
-  AGUARDANDO_GESTOR_RH: "Aguard. Gerente RH",
+  AGUARDANDO_GESTOR_RH: "Aguard. Chefe RH",
   APROVADA: "Aprovada",
   REJEITADA: "Rejeitada",
   REJEITADA_GESTOR: "Rejeitada (Gestor)",

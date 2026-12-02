@@ -1,3 +1,4 @@
+import { fimDoBeneficioLactante, fmtDataBrLactante, GENERO_LACTANTE } from "../../utils/lactante";
 import React, { useEffect, useState } from "react";
 import { ToleranciaFechamentoFuncionario } from "../../components/banco/ToleranciaFechamento";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -38,6 +39,7 @@ import {
   matriculaPareceLogin,
   nomeGerencia,
   slugLabel,
+  acentuarPt,
   isCategoriaEstagio,
   chefeDaLotacao,
   ATIVIDADE_OPCOES,
@@ -72,6 +74,7 @@ const fieldStyle: React.CSSProperties = {
   borderRadius: "var(--radius-md)",
   border: "1px solid rgba(122,30,38,0.14)",
   background: "#fff",
+  color: "var(--ink-900)",
   fontSize: 13.5,
   fontFamily: "var(--font-body)",
   outline: "none",
@@ -80,6 +83,12 @@ const fieldStyle: React.CSSProperties = {
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return <label style={labelStyle}>{children}</label>;
+}
+
+function hojeLocalISO(): string {
+  const d = new Date();
+  const dois = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${dois(d.getMonth() + 1)}-${dois(d.getDate())}`;
 }
 
 function Hint({ children }: { children: React.ReactNode }) {
@@ -404,13 +413,13 @@ function LinhaLotacaoCampos({
             onChange={(e) => set({ gerenciaId: e.target.value, subsecao: "" })}
             style={{
               ...selectStyleBase,
-              color: valor.gerenciaId ? "var(--ink-900)" : "var(--ink-500)"
+              color: "var(--ink-900)"
             }}
           >
             <option value="">Selecione…</option>
             {gerencias.map((g) => (
               <option key={g.id} value={g.id}>
-                {g.nome}
+                {acentuarPt(g.nome)}
               </option>
             ))}
           </select>
@@ -425,7 +434,9 @@ function LinhaLotacaoCampos({
             onChange={(e) => set({ subsecao: e.target.value })}
             style={{
               ...selectStyleBase,
-              color: valor.subsecao ? "var(--ink-900)" : "var(--ink-500)"
+              color: "var(--ink-900)",
+              WebkitTextFillColor: "var(--ink-900)",
+              opacity: 1
             }}
           >
             <option value="">{subsecoes.length ? "Sem coordenação" : "—"}</option>
@@ -666,7 +677,9 @@ function LotacaoLinhas({
             );
           }
           const atual = l.vigenciaDesde <= hoje && (!l.vigenciaAte || l.vigenciaAte >= hoje);
-          const departamento = l.gerencia?.nome ?? nomeGerencia(gerencias, l.gerenciaId) ?? "—";
+          const departamento = acentuarPt(
+            l.gerencia?.nome ?? nomeGerencia(gerencias, l.gerenciaId) ?? "—"
+          );
           return (
             <div
               key={l.id}
@@ -1523,13 +1536,34 @@ export function FuncionarioFormPage() {
   const [enviandoReqCadastro, setEnviandoReqCadastro] = useState<TipoRequerimentoCadastro | null>(
     null
   );
-  const [modalidade, setModalidade] = useState({ modoHomeOffice: false, modoHibridoLocal: false });
+  const [modalidade, setModalidade] = useState<{
+    modoHomeOffice: boolean;
+    modoHibridoLocal: boolean;
+    hibridoDias: number[];
+  }>({ modoHomeOffice: false, modoHibridoLocal: false, hibridoDias: [] });
+  /** Dias úteis da configuração (0=dom … 6=sáb): só eles podem ser dia de casa no híbrido. */
+  const [diasUteisCfg, setDiasUteisCfg] = useState<boolean[]>([
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false
+  ]);
   const [endereco, setEndereco] = useState<EnderecoResidencial>({ raioMetros: 20 });
   const [mapaAberto, setMapaAberto] = useState(false);
   /** Buscando as coordenadas do endereço antes de abrir o mapa ("Definir no Mapa"). */
   const [localizandoEndereco, setLocalizandoEndereco] = useState(false);
   const [cepLoading, setCepLoading] = useState(false);
   const [hibridoMaxDias, setHibridoMaxDias] = useState(2);
+  /* Padrões SUGERIDOS da lactante (Configurações → Períodos); vale o que for informado aqui. */
+  const [lactanteCfg, setLactanteCfg] = useState<{
+    duracao: number;
+    unidade: string;
+    inicioPadrao: string;
+    minutosDia: number;
+  }>({ duracao: 6, unidade: "MESES", inicioPadrao: "NASCIMENTO", minutosDia: 60 });
   const [erroSalvar, setErroSalvar] = useState("");
   const [funcionarioAtual, setFuncionarioAtual] = useState<Funcionario | null>(null);
   /** Resumo do histórico de cessão (null = ainda não carregado). */
@@ -1554,9 +1588,28 @@ export function FuncionarioFormPage() {
       .then((jps) => setJornadasDisponiveis(jps ?? []))
       .catch(() => {});
     api
-      .get<{ hibridoMaxDiasSemana: number }>("/ponto/config/sistema")
+      .get<{
+        hibridoMaxDiasSemana: number;
+        diasUteis?: boolean[] | string;
+        lactanteDuracaoPadrao?: number;
+        lactanteDuracaoUnidadePadrao?: string;
+        lactanteInicioPadrao?: string;
+        lactanteMinutosDia?: number;
+      }>("/ponto/config/sistema")
       .then((s) => {
         if (s?.hibridoMaxDiasSemana) setHibridoMaxDias(s.hibridoMaxDiasSemana);
+        try {
+          const du = typeof s?.diasUteis === "string" ? JSON.parse(s.diasUteis) : s?.diasUteis;
+          if (Array.isArray(du) && du.length === 7) setDiasUteisCfg(du.map(Boolean));
+        } catch {
+          /* mantém o padrão seg–sex */
+        }
+        setLactanteCfg({
+          duracao: s?.lactanteDuracaoPadrao ?? 6,
+          unidade: s?.lactanteDuracaoUnidadePadrao ?? "MESES",
+          inicioPadrao: s?.lactanteInicioPadrao ?? "NASCIMENTO",
+          minutosDia: s?.lactanteMinutosDia ?? 60
+        });
       })
       .catch(() => {});
     api
@@ -1570,7 +1623,7 @@ export function FuncionarioFormPage() {
     setNaoEncontrado(false);
     if (isNovo) {
       setForm(FORM_VAZIO);
-      setModalidade({ modoHomeOffice: false, modoHibridoLocal: false });
+      setModalidade({ modoHomeOffice: false, modoHibridoLocal: false, hibridoDias: [] });
       setEndereco({ raioMetros: 20 });
       setRequerimentoAtual(null);
       setFuncionarioAtual(null);
@@ -1597,7 +1650,8 @@ export function FuncionarioFormPage() {
         setFuncionarioAtual(f);
         setModalidade({
           modoHomeOffice: f.modoHomeOffice ?? false,
-          modoHibridoLocal: f.modoHibridoLocal ?? false
+          modoHibridoLocal: f.modoHibridoLocal ?? false,
+          hibridoDias: f.hibridoDias ?? []
         });
         setRequerimentoAtual(f.requerimentoEndereco ?? null);
         setReqsCadastro(
@@ -1716,7 +1770,37 @@ export function FuncionarioFormPage() {
       : resumoCessoes?.total === 0
         ? ["ao menos um período de Cessão do Efetivo"]
         : [];
+  /* Lactante: início e duração são obrigatórios (a lei deixa a critério do empregador). */
+  const lactanteAtiva =
+    form.lactante && form.genero === GENERO_LACTANTE && form.categoria !== "ALTA_ADMINISTRACAO";
+  const lactanteDuracaoNum = Number(form.lactanteDuracao);
+  const lactantePendencias: string[] = [];
+  if (lactanteAtiva) {
+    if (!form.lactanteNascimentoFilho) lactantePendencias.push("nascimento do filho");
+    if (!form.lactanteInicio) lactantePendencias.push("início do benefício");
+    if (!Number.isInteger(lactanteDuracaoNum) || lactanteDuracaoNum < 1) {
+      lactantePendencias.push("duração do benefício");
+    }
+  }
+  const lactanteFim =
+    lactanteAtiva &&
+    form.lactanteInicio &&
+    Number.isInteger(lactanteDuracaoNum) &&
+    lactanteDuracaoNum >= 1
+      ? fimDoBeneficioLactante({
+          inicio: form.lactanteInicio,
+          duracao: lactanteDuracaoNum,
+          unidade: form.lactanteDuracaoUnidade === "DIAS" ? "DIAS" : "MESES",
+          prorrogadoAte: form.lactanteProrrogadoAte || null
+        })
+      : null;
+  const hibridoPendente =
+    modalidade.modoHibridoLocal &&
+    !modalidade.modoHomeOffice &&
+    modalidade.hibridoDias.length === 0;
   const podeSalvar =
+    lactantePendencias.length === 0 &&
+    !hibridoPendente &&
     !!form.nome.trim() &&
     (form.categoria === "ALTA_ADMINISTRACAO" ? !!form.subcategoria : !!form.matricula.trim()) &&
     !!form.gerenciaId &&
@@ -1774,6 +1858,7 @@ export function FuncionarioFormPage() {
       if (!catAltaAdm) m.push("CPF");
     } else if (!cpfValido) m.push("CPF inválido ou incompleto");
     m.push(...cessaoPendencias);
+    if (hibridoPendente) m.push("Híbrido: dias da semana em casa");
     return m;
   }
 
@@ -1990,6 +2075,23 @@ export function FuncionarioFormPage() {
       delete payload.cessaoOrgaoDestino;
       if (catComissionado) delete payload.cargo;
     }
+    /* "Registra ponto" é exceção só do Comissionado; nas demais categorias a marcação é descartada. */
+    payload.lactante = lactanteAtiva;
+    payload.lactanteNascimentoFilho = lactanteAtiva ? form.lactanteNascimentoFilho || null : null;
+    payload.lactanteInicio = lactanteAtiva ? form.lactanteInicio || null : null;
+    payload.lactanteDuracao = lactanteAtiva ? lactanteDuracaoNum : null;
+    payload.lactanteDuracaoUnidade = lactanteAtiva ? form.lactanteDuracaoUnidade : null;
+    payload.lactanteProrrogadoAte = lactanteAtiva ? form.lactanteProrrogadoAte || null : null;
+    const registraPonto = catComissionado && form.registroPontoObrigatorio === true;
+    payload.registroPontoObrigatorio = catComissionado
+      ? registraPonto
+        ? true
+        : null
+      : form.registroPontoObrigatorio === true
+        ? null
+        : form.registroPontoObrigatorio;
+    payload.registroPontoInicio = registraPonto ? form.registroPontoInicio || null : null;
+    payload.registroPontoFim = registraPonto ? form.registroPontoFim || null : null;
     if (catAltaAdm) {
       /* Sem matrícula e sem dados de ponto: só a subcategoria é enviada. */
       delete payload.matricula;
@@ -2849,7 +2951,22 @@ export function FuncionarioFormPage() {
               <SelectWrap>
                 <select
                   value={form.genero}
-                  onChange={(e) => setForm((f) => ({ ...f, genero: e.target.value }))}
+                  onChange={(e) =>
+                    setForm((f) => ({
+                      ...f,
+                      genero: e.target.value,
+                      /* O benefício da lactante só existe para sexo feminino. */
+                      ...(e.target.value !== GENERO_LACTANTE
+                        ? {
+                            lactante: false,
+                            lactanteNascimentoFilho: "",
+                            lactanteInicio: "",
+                            lactanteDuracao: "",
+                            lactanteProrrogadoAte: ""
+                          }
+                        : {})
+                    }))
+                  }
                   style={selectStyle}
                 >
                   <option value="">Não informado</option>
@@ -3273,6 +3390,198 @@ export function FuncionarioFormPage() {
           </div>
         )}
 
+        {/* Comissionado: exceção à regra geral — pode registrar ponto. */}
+        {catComissionado && (
+          <div style={{ marginTop: 16, marginBottom: 8 }}>
+            <FieldLabel>Registro de ponto</FieldLabel>
+            <div style={{ paddingTop: 8 }}>
+              <Toggle
+                checked={form.registroPontoObrigatorio === true}
+                onChange={(v) =>
+                  setForm((f) => ({
+                    ...f,
+                    registroPontoObrigatorio: v ? true : null,
+                    registroPontoInicio: v ? f.registroPontoInicio || hojeLocalISO() : "",
+                    registroPontoFim: v ? f.registroPontoFim : ""
+                  }))
+                }
+                label="Comissionado registra ponto"
+              />
+            </div>
+            {form.registroPontoObrigatorio === true && (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: gridCols(2),
+                  gap: 16,
+                  marginTop: 10,
+                  maxWidth: 520
+                }}
+              >
+                <div>
+                  <FieldLabel>Data de início</FieldLabel>
+                  <input
+                    type="date"
+                    value={form.registroPontoInicio}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, registroPontoInicio: e.target.value }))
+                    }
+                    style={fieldStyle}
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Data de fim</FieldLabel>
+                  <input
+                    type="date"
+                    value={form.registroPontoFim}
+                    min={form.registroPontoInicio || undefined}
+                    onChange={(e) => setForm((f) => ({ ...f, registroPontoFim: e.target.value }))}
+                    style={fieldStyle}
+                  />
+                  <Hint>Opcional: sem data de fim, vale até desmarcar.</Hint>
+                </div>
+              </div>
+            )}
+            <Hint>
+              Exceção à regra geral: por padrão o Comissionado não registra ponto. Marcado, ele
+              registra e tem o ponto controlado como os demais, a partir da data de início até a
+              data de fim. Não gera faltas anteriores ao início.
+            </Hint>
+          </div>
+        )}
+
+        {/* Lactante (CLT art. 396): só para sexo feminino; início e duração informados aqui. */}
+        {form.genero === GENERO_LACTANTE && !catAltaAdm && (
+          <div style={{ marginTop: 16, marginBottom: 8 }}>
+            <FieldLabel>Lactante</FieldLabel>
+            <div style={{ paddingTop: 8 }}>
+              <Toggle
+                checked={form.lactante}
+                onChange={(v) =>
+                  setForm((f) => ({
+                    ...f,
+                    lactante: v,
+                    lactanteDuracao: v ? f.lactanteDuracao || lactanteCfg.duracao : "",
+                    lactanteDuracaoUnidade: v
+                      ? f.lactanteDuracao
+                        ? f.lactanteDuracaoUnidade
+                        : lactanteCfg.unidade
+                      : "MESES",
+                    lactanteInicio:
+                      v && !f.lactanteInicio && lactanteCfg.inicioPadrao === "NASCIMENTO"
+                        ? f.lactanteNascimentoFilho
+                        : v
+                          ? f.lactanteInicio
+                          : "",
+                    lactanteNascimentoFilho: v ? f.lactanteNascimentoFilho : "",
+                    lactanteProrrogadoAte: v ? f.lactanteProrrogadoAte : ""
+                  }))
+                }
+                label="Lactante (CLT art. 396)"
+              />
+            </div>
+            <Hint>
+              Direito a descansos durante a jornada para amamentar ({lactanteCfg.minutosDia} min/dia
+              perdoados, configurável em Configurações → Períodos). Início e duração são definidos
+              por funcionária.
+            </Hint>
+            {lactanteAtiva && (
+              <>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: gridCols(4),
+                    gap: 16,
+                    marginTop: 10
+                  }}
+                >
+                  <div>
+                    <FieldLabel>Nascimento do filho *</FieldLabel>
+                    <input
+                      type="date"
+                      value={form.lactanteNascimentoFilho}
+                      max={hojeLocalISO()}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          lactanteNascimentoFilho: e.target.value,
+                          /* Início sugerido = nascimento, enquanto o início não foi mexido. */
+                          lactanteInicio:
+                            lactanteCfg.inicioPadrao === "NASCIMENTO" &&
+                            (!f.lactanteInicio || f.lactanteInicio === f.lactanteNascimentoFilho)
+                              ? e.target.value
+                              : f.lactanteInicio
+                        }))
+                      }
+                      style={fieldStyle}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Início do benefício *</FieldLabel>
+                    <input
+                      type="date"
+                      value={form.lactanteInicio}
+                      onChange={(e) => setForm((f) => ({ ...f, lactanteInicio: e.target.value }))}
+                      style={fieldStyle}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Duração do benefício *</FieldLabel>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={form.lactanteDuracao}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, lactanteDuracao: e.target.value }))
+                        }
+                        style={{ ...fieldStyle, width: 90 }}
+                      />
+                      <SelectWrap>
+                        <select
+                          value={form.lactanteDuracaoUnidade}
+                          onChange={(e) =>
+                            setForm((f) => ({ ...f, lactanteDuracaoUnidade: e.target.value }))
+                          }
+                          style={selectStyle}
+                        >
+                          <option value="MESES">Meses</option>
+                          <option value="DIAS">Dias</option>
+                        </select>
+                      </SelectWrap>
+                    </div>
+                  </div>
+                  <div>
+                    <FieldLabel>Prorrogado até</FieldLabel>
+                    <input
+                      type="date"
+                      value={form.lactanteProrrogadoAte}
+                      min={form.lactanteInicio || undefined}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, lactanteProrrogadoAte: e.target.value }))
+                      }
+                      style={fieldStyle}
+                    />
+                    <Hint>Opcional (art. 396, §1º: saúde do filho).</Hint>
+                  </div>
+                </div>
+                {lactanteFim && (
+                  <Hint>
+                    Vale de {fmtDataBrLactante(form.lactanteInicio)} até{" "}
+                    {fmtDataBrLactante(lactanteFim)}.
+                    {form.lactanteInicio < hojeLocalISO() &&
+                      " Início no passado recalcula o banco de horas desde essa data."}
+                  </Hint>
+                )}
+                {lactantePendencias.length > 0 && (
+                  <Hint>Preencha: {lactantePendencias.join(", ")}.</Hint>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {/* É assessor?: interruptor + nível e período (só registro; a isenção de ponto vem do interruptor). */}
         {catEmpregado && (
           <div style={{ marginTop: 16, marginBottom: 8 }}>
@@ -3663,7 +3972,7 @@ export function FuncionarioFormPage() {
                   [
                     "modoHibridoLocal",
                     "Híbrido",
-                    `Pode trabalhar de casa até ${hibridoMaxDias} dia(s) por semana (regra global)`
+                    `Pode trabalhar de casa até ${hibridoMaxDias} dia(s) por semana (regra global), nos dias marcados`
                   ]
                 ] as const
               ).map(([key, label, desc]) => (
@@ -3695,7 +4004,8 @@ export function FuncionarioFormPage() {
                     onClick={() =>
                       setModalidade((m) => ({
                         modoHomeOffice: key === "modoHomeOffice" ? !m[key] : false,
-                        modoHibridoLocal: key === "modoHibridoLocal" ? !m[key] : false
+                        modoHibridoLocal: key === "modoHibridoLocal" ? !m[key] : false,
+                        hibridoDias: key === "modoHibridoLocal" && !m[key] ? m.hibridoDias : []
                       }))
                     }
                     style={{
@@ -3727,6 +4037,70 @@ export function FuncionarioFormPage() {
                 </div>
               ))}
             </div>
+            {modalidade.modoHibridoLocal && !modalidade.modoHomeOffice && (
+              <div
+                style={{
+                  padding: "12px 14px",
+                  marginBottom: 10,
+                  borderRadius: "var(--radius-md)",
+                  border: "1px solid rgba(122,30,38,0.18)",
+                  background: "#fff"
+                }}
+              >
+                <p style={{ fontSize: 13, fontWeight: 500, color: "var(--ink-900)", margin: 0 }}>
+                  Dias de home office na semana *
+                </p>
+                <p style={{ fontSize: 11.5, color: "var(--ink-500)", margin: "2px 0 10px" }}>
+                  Marque até {hibridoMaxDias} dia(s). Nesses dias valem as regras do home office;
+                  nos demais, o ponto é presencial no CFO.
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"].map((nome, d) => {
+                    if (!diasUteisCfg[d]) return null;
+                    const marcado = modalidade.hibridoDias.includes(d);
+                    const cheio = !marcado && modalidade.hibridoDias.length >= hibridoMaxDias;
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        aria-pressed={marcado}
+                        disabled={cheio}
+                        title={cheio ? `Limite de ${hibridoMaxDias} dia(s) por semana` : undefined}
+                        onClick={() =>
+                          setModalidade((m) => ({
+                            ...m,
+                            hibridoDias: marcado
+                              ? m.hibridoDias.filter((x) => x !== d)
+                              : [...m.hibridoDias, d].sort((x, y) => x - y)
+                          }))
+                        }
+                        style={{
+                          minWidth: 56,
+                          padding: "8px 12px",
+                          borderRadius: "var(--radius-md)",
+                          fontSize: 13,
+                          fontWeight: 500,
+                          cursor: cheio ? "not-allowed" : "pointer",
+                          opacity: cheio ? 0.5 : 1,
+                          border: marcado
+                            ? "1px solid var(--burgundy-600)"
+                            : "1px solid rgba(122,30,38,0.18)",
+                          background: marcado ? "var(--burgundy-600)" : "#fff",
+                          color: marcado ? "#fff" : "var(--ink-900)"
+                        }}
+                      >
+                        {nome}
+                      </button>
+                    );
+                  })}
+                </div>
+                {hibridoPendente && (
+                  <p style={{ fontSize: 11.5, color: "var(--red)", margin: "8px 0 0" }}>
+                    Marque ao menos um dia para salvar.
+                  </p>
+                )}
+              </div>
+            )}
             <p
               style={{
                 fontSize: 11.5,

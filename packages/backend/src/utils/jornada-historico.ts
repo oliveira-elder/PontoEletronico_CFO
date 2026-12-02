@@ -1,4 +1,5 @@
 import { dataBrasiliaISO, dataCivilISO } from "./horario-brasilia";
+import { vigenciaLactanteDe, type VigenciaLactante } from "./lactante";
 
 export interface JornadaHistoricoContext {
   anteriorMin: number;
@@ -17,9 +18,17 @@ export interface JornadaHistoricoContext {
   atestadoTempoRetornoMin?: number;
   /** Tolerância de deslocamento na ida (saída do trabalho até o início do atestado). */
   atestadoTempoIdaMin?: number;
+  /** Benefício da lactante (CLT art. 396) vigente para a funcionária; null/ausente = sem benefício. */
+  lactante?: VigenciaLactante | null;
 }
 
 export interface FuncionarioJornadaInput {
+  lactante?: boolean | null;
+  lactanteInicio?: Date | null;
+  lactanteDuracao?: number | null;
+  lactanteDuracaoUnidade?: string | null;
+  lactanteProrrogadoAte?: Date | null;
+  configuracaoLactanteMinutosDia?: number | null;
   jornadaPeriodoId?: string | null;
   jornadaHorasDia?: number | null;
   jornadaPeriodoDesde?: Date | null;
@@ -96,7 +105,19 @@ export function resolverJornadaHistoricoContexto(
     toleranciaEntradaMin,
     toleranciaSaidaMin,
     toleranciaCalculoMin,
-    horaExtraLimiteAuto
+    horaExtraLimiteAuto,
+    lactante: vigenciaLactanteDe(
+      {
+        lactante: func?.lactante,
+        lactanteInicio: func?.lactanteInicio ? dataCivilISO(func.lactanteInicio) : null,
+        lactanteDuracao: func?.lactanteDuracao,
+        lactanteDuracaoUnidade: func?.lactanteDuracaoUnidade,
+        lactanteProrrogadoAte: func?.lactanteProrrogadoAte
+          ? dataCivilISO(func.lactanteProrrogadoAte)
+          : null
+      },
+      func?.configuracaoLactanteMinutosDia
+    )
   };
 }
 
@@ -166,6 +187,64 @@ export function minutosLiquidosCobertosAtestado(
 
   // Expediente líquido = manhã + tarde (almoço fora da carga)
   return overlap(hi, hf, entr, lunchStart) + overlap(hi, hf, lunchEnd, sai);
+}
+
+/** Almoço canônico do turno (início/fim em minutos do dia): 12:00 se couber, senão a janela preferida. */
+export function almocoCanonicoMin(jornada: {
+  horaEntrada: string;
+  horaSaida: string;
+  almocoMinMin?: number;
+  almocoPodeIniciarA?: string;
+}): { inicio: number; fim: number } {
+  const entr = horaParaMin(jornada.horaEntrada);
+  const sai = horaParaMin(jornada.horaSaida);
+  const almoco = Math.max(0, jornada.almocoMinMin ?? 60);
+  const noon = 12 * 60;
+  const pref = horaParaMin(jornada.almocoPodeIniciarA ?? "11:30");
+  let inicio: number;
+  if (noon >= entr && noon + almoco <= sai) inicio = noon;
+  else if (pref >= entr && pref + almoco <= sai) inicio = pref;
+  else inicio = Math.max(entr, Math.min(pref, sai - almoco));
+  return { inicio, fim: inicio + almoco };
+}
+
+/**
+ * Almoço nunca é hora trabalhada. O atestado parcial cobre só o expediente líquido (sem o almoço) e a
+ * jornada esperada do dia já exclui o almoço; por isso, em dia de atestado parcial sem almoço
+ * registrado (dispensado), o trecho do almoço canônico dentro da permanência (entrada → saída) não
+ * conta como trabalhado. Sem isso, o almoço virava saldo positivo indevido (caso real: atestado
+ * 08:00–12:00, entrada 12:00 e saída 16:00 dava +1h; a mesma conta valia para quem voltava antes do
+ * almoço ou saía direto para um atestado à tarde).
+ * Implementado como pausa sintética (INTERROMPER/REINICIAR) só no cálculo: a tolerância de entrada
+ * e o registro exibido não mudam. Só atua com UMA entrada e UMA saída, sem intervalo nem pausa
+ * registrados (esses casos seguem as regras próprias de almoço/pausa).
+ */
+export function descontarAlmocoCanonicoComoPausa<T extends { tipo: string; minuto: number }>(
+  registros: T[],
+  jornada: {
+    horaEntrada: string;
+    horaSaida: string;
+    almocoMinMin?: number;
+    almocoPodeIniciarA?: string;
+  }
+): { registros: T[]; minutos: number } {
+  const sem = { registros, minutos: 0 };
+  const tipos = registros.map((r) => r.tipo);
+  if (tipos.length !== 2 || tipos[0] !== "ENTRADA" || tipos[1] !== "SAIDA") return sem;
+  const [entrada, saida] = registros;
+  const { inicio, fim } = almocoCanonicoMin(jornada);
+  const de = Math.max(entrada.minuto, inicio);
+  const ate = Math.min(saida.minuto, fim);
+  if (ate <= de) return sem;
+  return {
+    registros: [
+      entrada,
+      { ...entrada, tipo: "INTERROMPER_EXPEDIENTE", minuto: de },
+      { ...saida, tipo: "REINICIAR_EXPEDIENTE", minuto: ate },
+      saida
+    ],
+    minutos: ate - de
+  };
 }
 
 function fechaExpedienteAtestado(tipo: string): boolean {
@@ -261,6 +340,8 @@ export function prepararRegsCalculoAtestadoParcial(opts: {
   marcoMin: number;
   fimTrabalhoMin: number | null;
   semAlmoco: boolean;
+  /** Minutos de almoço canônico não computados (retorno de atestado matutino dentro do almoço). */
+  almocoNaoComputadoMin: number;
 } {
   const fora = filtrarRegistrosForaAtestadoParcial(
     opts.registros,
@@ -276,6 +357,17 @@ export function prepararRegsCalculoAtestadoParcial(opts: {
   };
   const semAlmoco = dispensarAlmocoPorAtestadoParcial(true, fora, optsDisp);
   let registros = semAlmoco ? normalizarRegsAtestadoSemAlmoco(fora) : fora;
+  let almocoNaoComputadoMin = 0;
+  if (semAlmoco) {
+    const aj = descontarAlmocoCanonicoComoPausa(registros, {
+      horaEntrada: opts.horaEntrada,
+      horaSaida: opts.horaSaida,
+      almocoMinMin: opts.almocoMinMin,
+      almocoPodeIniciarA: opts.almocoPodeIniciarA
+    });
+    registros = aj.registros;
+    almocoNaoComputadoMin = aj.minutos;
+  }
   const marcoMin = marcoExpedienteAtestadoParcial({
     horarioInicioAtestado: opts.horarioInicio,
     horarioFimAtestado: opts.horarioFim,
@@ -295,7 +387,7 @@ export function prepararRegsCalculoAtestadoParcial(opts: {
     registros = [...registros, { tipo: "SAIDA", minuto: marcoMin }];
     fimTrabalhoMin = marcoMin;
   }
-  return { registros, marcoMin, fimTrabalhoMin, semAlmoco };
+  return { registros, marcoMin, fimTrabalhoMin, semAlmoco, almocoNaoComputadoMin };
 }
 
 /**
@@ -640,6 +732,8 @@ export function prepararRegsCalculoAtestadosParciais(opts: {
   marcoMin: number;
   fimTrabalhoMin: number | null;
   semAlmoco: boolean;
+  /** Minutos de almoço canônico não computados (retorno de atestado matutino dentro do almoço). */
+  almocoNaoComputadoMin: number;
 } {
   const fundidas = fundirJanelasAtestadoParcial(opts.janelas);
   if (fundidas.length === 1) {
@@ -671,13 +765,25 @@ export function prepararRegsCalculoAtestadosParciais(opts: {
       almocoMinMin: opts.almocoMinMin,
       almocoPodeIniciarAte: opts.almocoPodeIniciarAte
     }) || temMatutino;
-  const registros = semAlmoco ? normalizarRegsAtestadoSemAlmoco(fora) : fora;
+  let registros = semAlmoco ? normalizarRegsAtestadoSemAlmoco(fora) : fora;
+  let almocoNaoComputadoMin = 0;
+  if (semAlmoco) {
+    const aj = descontarAlmocoCanonicoComoPausa(registros, {
+      horaEntrada: opts.horaEntrada,
+      horaSaida: opts.horaSaida,
+      almocoMinMin: opts.almocoMinMin,
+      almocoPodeIniciarA: opts.almocoPodeIniciarA
+    });
+    registros = aj.registros;
+    almocoNaoComputadoMin = aj.minutos;
+  }
   const marcoMin = horaParaMin(opts.horaSaida);
   return {
     registros,
     marcoMin,
     fimTrabalhoMin: fimTrabalhoMinutosDoDia(registros),
-    semAlmoco
+    semAlmoco,
+    almocoNaoComputadoMin
   };
 }
 

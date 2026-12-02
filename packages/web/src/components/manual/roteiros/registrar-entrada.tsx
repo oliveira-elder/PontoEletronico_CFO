@@ -1144,7 +1144,7 @@ export const registrarEntrada: Roteiro = {
         {e.pagina === "registrar" && <Registrar e={e} />}
         {e.pagina === "confirmado" && <Confirmado />}
       </Shell>
-      {e.comprovante && <VisualizadorComprovante />}
+      {!!e.comprovante && <VisualizadorComprovante />}
     </>
   ),
   passos: [

@@ -74,7 +74,7 @@ function AniversariantesChart({ stats }: { stats: GestaoDashboardStats }) {
         </BarChart>
       </ResponsiveContainer>
 
-      {mesSelecionado && (
+      {mesSelecionado !== null && (
         <Modal
           eyebrow="Dashboard"
           title={`Aniversariantes de ${MESES_NOME[mesSelecionado - 1]}`}
@@ -267,6 +267,7 @@ function ContratosAVencerChart({ stats }: { stats: GestaoDashboardStats }) {
                   </span>
                   <span style={{ fontSize: 11, color: "var(--ink-400)" }}>
                     em {c.diasRestantes} dia{c.diasRestantes === 1 ? "" : "s"}
+                    {c.origem ? ` · ${c.origem}` : ""}
                   </span>
                 </span>
               </div>

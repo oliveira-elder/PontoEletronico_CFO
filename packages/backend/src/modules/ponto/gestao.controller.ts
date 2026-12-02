@@ -388,9 +388,14 @@ export class GestaoController {
   @Roles("ponto-admin", "PONTO_ADMIN", "RH_AUDITORIA")
   setModalidade(
     @Param("id") id: string,
-    @Body() body: { modoHomeOffice: boolean; modoHibridoLocal: boolean }
+    @Body() body: { modoHomeOffice: boolean; modoHibridoLocal: boolean; hibridoDias?: number[] }
   ) {
-    return this.gestaoService.setModalidade(id, body.modoHomeOffice, body.modoHibridoLocal);
+    return this.gestaoService.setModalidade(
+      id,
+      body.modoHomeOffice,
+      body.modoHibridoLocal,
+      body.hibridoDias
+    );
   }
 
   @RecursoRh("gestao.funcionarios.editar")

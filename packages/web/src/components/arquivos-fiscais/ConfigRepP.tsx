@@ -547,8 +547,9 @@ export function ConfigRepP() {
       {/* 7. Documentos */}
       {sub("Documentos")}
       <p style={{ margin: "0 0 8px", fontSize: 12.5, color: "var(--ink-600)" }}>
-        Atestado Técnico e Termo de Responsabilidade (art. 89), no modelo oficial, preenchido e sem
-        assinatura. Deve ser assinado em PAdES com e-CPF do responsável legal e do responsável
+        Para o INPI, baixe os dados do e-Software (algoritmo e resumo hash). O Atestado Técnico e
+        Termo de Responsabilidade (art. 89) não vai ao INPI: segue o modelo oficial, preenchido e
+        sem assinatura. Deve ser assinado em PAdES com e-CPF do responsável legal e do responsável
         técnico e guardado para a Inspeção do Trabalho.
       </p>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -569,6 +570,18 @@ export function ConfigRepP() {
             ⬇ Atestado Técnico ({t === "REP_P" ? "REP-P" : "PTRP"})
           </button>
         ))}
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          title="Algoritmo e resumo hash, programa, titular, autores e passo a passo do e-Software"
+          onClick={() => {
+            void api
+              .download("/ponto/config/rep-p/ficha-inpi", "Dados-Registro-INPI-REP-P.pdf")
+              .catch((e) => setMsg(`⚠ ${(e as Error).message}`));
+          }}
+        >
+          ⬇ Dados para registro no INPI
+        </button>
       </div>
       <p style={{ margin: "8px 0 0", fontSize: 11.5, color: "var(--ink-400)" }}>
         Hash do código-fonte para o INPI: execute <code>npm run rep:hash</code> na raiz do

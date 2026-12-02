@@ -296,3 +296,40 @@ export async function registrarMudancaSituacao(
 
   return { desdeNova };
 }
+
+/**
+ * Exceção "Comissionado registra ponto" gravada com a regra antiga (obrigação só no dia seguinte):
+ * se a vigência aberta com o override começa DEPOIS de hoje, antecipa para hoje (e fecha a
+ * anterior no dia anterior), pois a data de início da exceção já chegou.
+ */
+export async function antecipaInicioExcecaoRegistroPonto(
+  db: Tx,
+  funcionarioId: string
+): Promise<boolean> {
+  const hoje = hojeBrasiliaISO();
+  const aberta = await db.funcionarioCategoriaHistorico.findFirst({
+    where: { funcionarioId, vigenciaAte: null, registroPontoObrigatorio: true },
+    orderBy: { vigenciaDesde: "desc" }
+  });
+  if (!aberta) return false;
+  const desde = dataCivilISO(aberta.vigenciaDesde);
+  if (desde <= hoje) return false;
+  const ontem = diaAnteriorIso(hoje);
+  await db.funcionarioCategoriaHistorico.updateMany({
+    where: {
+      funcionarioId,
+      id: { not: aberta.id },
+      vigenciaAte: { gte: new Date(`${ontem}T12:00:00-03:00`) }
+    },
+    data: { vigenciaAte: new Date(`${ontem}T12:00:00-03:00`) }
+  });
+  await db.funcionarioCategoriaHistorico.update({
+    where: { id: aberta.id },
+    data: { vigenciaDesde: new Date(`${hoje}T12:00:00-03:00`) }
+  });
+  await db.funcionario.updateMany({
+    where: { id: funcionarioId, pontoObrigatorioDesde: new Date(`${desde}T12:00:00-03:00`) },
+    data: { pontoObrigatorioDesde: new Date(`${hoje}T12:00:00-03:00`) }
+  });
+  return true;
+}

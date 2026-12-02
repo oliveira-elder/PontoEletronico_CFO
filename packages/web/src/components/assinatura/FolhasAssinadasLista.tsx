@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../hooks/useApi";
 import { VisualizadorPdfProtegido } from "./VisualizadorPdfProtegido";
-import { nomeArquivoRelatorioMes, nomeDoMes } from "../../utils/nomeArquivo";
+import { nomeArquivoFolha, nomeDoMes } from "../../utils/nomeArquivo";
 
 interface Folha {
   id: string;
@@ -65,7 +65,7 @@ export function FolhasAssinadasLista({
   /** Rota do PDF da folha (`/ponto/assinaturas/:id/pdf` ou `/auditoria/assinaturas/:id/pdf`). */
   downloadUrl: (id: string) => string;
   token?: string;
-  /** Preenchido quando o arquivo é de outra pessoa (vai no nome do arquivo). */
+  /** Dono da folha (vai no nome do arquivo: nome_sobrenome_mês_ano). */
   nomePessoa?: string;
 }) {
   const [dados, setDados] = useState<Resposta | null>(null);
@@ -92,11 +92,7 @@ export function FolhasAssinadasLista({
   async function baixar(f: Folha) {
     setBaixando(f.id);
     try {
-      await api.download(
-        downloadUrl(f.id),
-        nomeArquivoRelatorioMes(f.mes, f.ano, { nomePessoa }),
-        token
-      );
+      await api.download(downloadUrl(f.id), nomeArquivoFolha(nomePessoa, f.mes, f.ano), token);
     } catch (e) {
       alert("Erro ao baixar a folha: " + ((e as Error)?.message ?? "desconhecido"));
     } finally {

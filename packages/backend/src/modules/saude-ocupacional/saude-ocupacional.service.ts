@@ -214,6 +214,8 @@ export class SaudeOcupacionalService {
     const funcs = await this.prisma.funcionario.findMany({
       where: {
         ativo: true,
+        /* Sem matrícula (ex.: Alta Administração) não entra na saúde ocupacional. */
+        matricula: { not: null },
         /* Estagiários não participam da saúde ocupacional. */
         categoria: { not: "ESTAGIARIO" },
         ...(filtros.gerenciaId ? { gerenciaId: filtros.gerenciaId } : {})
@@ -706,7 +708,7 @@ export class SaudeOcupacionalService {
         .dispararEvento(
           "EXAME_OCUPACIONAL_ENVIADO",
           `${func?.user.name ?? "Funcionário"} enviou o exame periódico`,
-          `Exame realizado em ${fmtBr(data)} aguardando conferência em Saúde Ocupacional.`,
+          `Exame realizado em ${fmtBr(data)} aguardando conferência em Auditoria → Saúde Ocupacional.`,
           rh
         )
         .catch((e) => this.logger.error(`EXAME_OCUPACIONAL_ENVIADO: ${e}`));
@@ -727,7 +729,7 @@ export class SaudeOcupacionalService {
         where: {
           situacao: "CONFIRMADO",
           excluidoEm: null,
-          funcionario: { ativo: true, categoria: { not: "ESTAGIARIO" } }
+          funcionario: { ativo: true, matricula: { not: null }, categoria: { not: "ESTAGIARIO" } }
         },
         orderBy: [{ dataRealizacao: "desc" }, { createdAt: "desc" }],
         include: { funcionario: { select: { user: { select: { name: true } } } } }

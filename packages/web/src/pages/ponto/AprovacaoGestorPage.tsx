@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { nomeArquivoRelatorioMes } from "../../utils/nomeArquivo";
+import { nomeArquivoFolha } from "../../utils/nomeArquivo";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 import { api } from "../../hooks/useApi";
@@ -30,6 +30,7 @@ import {
   type DocumentoFeriasEnvio,
   SolicitacaoCardRH,
   textoResumo,
+  euLanceiCorrecaoRh,
   type SolicitacaoResumo
 } from "./solicitacaoUi";
 import { MSG_SOLICITACAO_APENAS_INFORMATIVA } from "../../utils/categoriaPonto";
@@ -204,7 +205,7 @@ function StatusBadge({ status, tipo }: { status: StatusSolicitacao; tipo?: strin
       label: "Aguardando Doc. Funcionário",
       cls: "badge-amber"
     },
-    AGUARDANDO_GESTOR_RH: { label: "Aguardando Gerente de RH", cls: "badge-amber" },
+    AGUARDANDO_GESTOR_RH: { label: "Aguardando Chefe de RH", cls: "badge-amber" },
     APROVADA: { label: "Aprovada pelo RH", cls: "badge-green" },
     REJEITADA: { label: "Rejeitada", cls: "badge-red" },
     REJEITADA_GESTOR: { label: "Rejeitada pelo Chefe", cls: "badge-red" },
@@ -912,6 +913,10 @@ export function AprovacaoGestorPage() {
     hasRole("PONTO_ADMIN");
   const isPontoAdmin = !!user?.isSuperAdmin || hasRole("ponto-admin") || hasRole("PONTO_ADMIN");
   const temAcesso = isGestorArea || isRH;
+  /* RH nas etapas que não são dele: apenas consulta (a área do Chefe continua só do chefe). */
+  const soConsultaAssinaturas = isRH && !isGestorArea;
+  /* Correções lançadas pelo RH: decide o Chefe do RH ou o ponto-admin. */
+  const soConsultaCorrecoes = isRH && !isPontoAdmin && !hasRole("CHEFE_RH");
 
   const [etapa, setEtapa] = useState<EtapaAprovacao>(() =>
     etapaInicialFromUrl(searchParams, isRH, isGestorArea)
@@ -1014,7 +1019,7 @@ export function AprovacaoGestorPage() {
           rejeitadas: rejRh.total
         });
       }
-      if (isPontoAdmin) {
+      if (isPontoAdmin || isRH) {
         const pendAdmin = await api
           .get<{ total: number }>("/auditoria/solicitacoes?status=AGUARDANDO_GESTOR_RH&limit=1")
           .catch(() => ({ total: 0 }));
@@ -1023,7 +1028,7 @@ export function AprovacaoGestorPage() {
     } catch {
       /* opcional */
     }
-  }, [isGestorArea, isRH]);
+  }, [isGestorArea, isRH, isPontoAdmin]);
 
   const carregar = useCallback(async () => {
     setLoading(true);
@@ -1403,8 +1408,10 @@ export function AprovacaoGestorPage() {
               : etapa === "ferias"
                 ? "Todas as solicitações de férias, em qualquer situação. Filtre por situação ou busque pelo servidor."
                 : etapa === "correcoes_rh"
-                  ? "Correções de ponto criadas pelo RH — aprovação exclusiva do Gerente de RH."
-                  : "Assine os quadros mensais de ponto da sua equipe."}
+                  ? "Correções de ponto criadas pelo RH — aprovação exclusiva do Chefe de RH."
+                  : soConsultaAssinaturas
+                    ? "Quadros mensais de ponto de todas as equipes — a assinatura é do chefe."
+                    : "Assine os quadros mensais de ponto da sua equipe."}
         </p>
       </div>
 
@@ -1419,10 +1426,10 @@ export function AprovacaoGestorPage() {
               ? [{ id: "rh" as const, label: "RH", count: statsRH.pendentes }]
               : []),
             { id: "ferias" as const, label: "🌴 Férias", count: 0 },
-            ...(mostrarEtapaGestor
+            ...(mostrarEtapaGestor || mostrarEtapaRH
               ? [{ id: "assinaturas" as const, label: "Assinaturas de Quadro", count: 0 }]
               : []),
-            ...(isPontoAdmin
+            ...(isPontoAdmin || isRH
               ? [
                   {
                     id: "correcoes_rh" as const,
@@ -1456,6 +1463,26 @@ export function AprovacaoGestorPage() {
             </button>
           ))}
         </div>
+      )}
+
+      {((etapa === "assinaturas" && soConsultaAssinaturas) ||
+        (etapa === "correcoes_rh" && soConsultaCorrecoes)) && (
+        <p
+          role="note"
+          style={{
+            margin: "0 0 14px",
+            padding: "8px 12px",
+            borderRadius: "var(--radius-md)",
+            background: "rgba(37,99,235,0.05)",
+            border: "1px solid rgba(37,99,235,0.18)",
+            color: "#1e40af",
+            fontSize: 12.5
+          }}
+        >
+          {etapa === "correcoes_rh"
+            ? "Somente consulta: estas correções são decididas pelo Chefe do RH, por isso não há botões de decisão."
+            : "Somente consulta: esta etapa não é do RH, por isso não há botões de decisão."}
+        </p>
       )}
 
       {/* ── Aba Assinaturas de Quadro ── */}
@@ -1784,7 +1811,7 @@ export function AprovacaoGestorPage() {
                       </td>
                       <td>
                         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                          {a.status === "PENDENTE_GESTOR" && (
+                          {a.status === "PENDENTE_GESTOR" && !soConsultaAssinaturas && (
                             <button
                               className="btn btn-primary btn-sm"
                               onClick={() => {
@@ -1801,7 +1828,7 @@ export function AprovacaoGestorPage() {
                               ✍ Assinar
                             </button>
                           )}
-                          {a.status === "PENDENTE_GESTOR" && (
+                          {a.status === "PENDENTE_GESTOR" && !soConsultaAssinaturas && (
                             <button
                               className="btn btn-sm"
                               onClick={() => {
@@ -1827,10 +1854,10 @@ export function AprovacaoGestorPage() {
                               style={{ gap: 4, fontSize: 12 }}
                               title="Baixar PDF do quadro"
                               onClick={() => {
-                                const filename = nomeArquivoRelatorioMes(
+                                const filename = nomeArquivoFolha(
+                                  a.periodo.funcionario.user?.name,
                                   a.periodo.mes,
-                                  a.periodo.ano,
-                                  { nomePessoa: a.periodo.funcionario.user?.name }
+                                  a.periodo.ano
                                 );
                                 api
                                   .download(`/auditoria/assinaturas/${a.id}/pdf`, filename, token())
@@ -2406,7 +2433,7 @@ export function AprovacaoGestorPage() {
         </>
       )}
 
-      {/* ── Lista de Correções de Ponto (Gerente de RH) ── */}
+      {/* ── Lista de Correções de Ponto (Chefe de RH) ── */}
       {etapa === "correcoes_rh" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {/* Abas pendentes / histórico */}
@@ -2466,9 +2493,23 @@ export function AprovacaoGestorPage() {
             solicitacoesFiltradas.map((s) => (
               <React.Fragment key={s.id}>
                 {aba === "pendentes" && ehMinha(s) && <AvisoPropriaSolicitacao />}
+                {aba === "pendentes" &&
+                  !ehMinha(s) &&
+                  !soConsultaCorrecoes &&
+                  euLanceiCorrecaoRh(s.metadados, user) && (
+                    <p style={{ margin: "0 0 4px", fontSize: 12.5, color: "var(--ink-600)" }}>
+                      Você lançou esta correção: outro Chefe de RH (ou administrador do ponto)
+                      decide.
+                    </p>
+                  )}
                 <CardCorrecaoRH
                   s={s}
-                  mostrarAcoes={aba === "pendentes" && !ehMinha(s)}
+                  mostrarAcoes={
+                    aba === "pendentes" &&
+                    !ehMinha(s) &&
+                    !soConsultaCorrecoes &&
+                    !euLanceiCorrecaoRh(s.metadados, user)
+                  }
                   onAprovar={() => {
                     setModalAdminSol(s);
                     setModalAdminDecisao("APROVAR");
@@ -2573,7 +2614,7 @@ export function AprovacaoGestorPage() {
         />
       )}
 
-      {/* ── Modal aprovação Gerente de RH (correções de ponto criadas pelo RH) ── */}
+      {/* ── Modal aprovação Chefe de RH (correções de ponto criadas pelo RH) ── */}
       {modalAdminSol && (
         <ModalDecisaoAdmin
           solicitacao={modalAdminSol}
@@ -2645,7 +2686,7 @@ function CardCorrecaoRH({
       : "rgba(200,57,63,0.06)";
   const statusColor = isAguardando ? "#7a1e26" : s.status === "APROVADA" ? "#2f7d4f" : "#c8393f";
   const statusLabel = isAguardando
-    ? "Aguardando Gerente de RH"
+    ? "Aguardando Chefe de RH"
     : s.status === "APROVADA"
       ? "Aprovada"
       : "Rejeitada";
@@ -2786,7 +2827,7 @@ function CardCorrecaoRH({
               return (
                 <p key={i} style={{ margin: "0 0 3px", fontSize: 13, color: "var(--ink-800)" }}>
                   {c.acao === "CORRIGIR" ? "✏️" : c.acao === "INCLUIR" ? "➕" : "🗑️"}{" "}
-                  <strong>{tipoLabel[c.tipoRegistro] ?? c.tipoRegistro}</strong>
+                  <strong>{tipoLabel[c.tipoRegistro] ?? c.tipoRegistro}</strong>{" "}
                   {c.acao === "CORRIGIR" && c.horarioOriginal && (
                     <span style={{ color: "var(--ink-500)", marginLeft: 4 }}>
                       {c.horarioOriginal}

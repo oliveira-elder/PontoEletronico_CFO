@@ -324,7 +324,7 @@ export function LogsDocumentacaoTab({ onVoltar }: { onVoltar: () => void }) {
                     />
                   )}
                   {linhaAutoria(
-                    "Gerente responsável:",
+                    "Chefe responsável:",
                     <input
                       style={CAMPO}
                       value={rascunho.gerenteResponsavel}
@@ -348,7 +348,7 @@ export function LogsDocumentacaoTab({ onVoltar }: { onVoltar: () => void }) {
                   {linhaAutoria("Autor:", autoria.autor)}
                   {linhaAutoria("Data de Entrega:", br(autoria.dataEntrega))}
                   {linhaAutoria("Local de Desenvolvimento:", autoria.local)}
-                  {linhaAutoria("Gerente responsável:", autoria.gerenteResponsavel)}
+                  {linhaAutoria("Chefe responsável:", autoria.gerenteResponsavel)}
                   {linhaAutoria("Solicitação de desenvolvimento:", autoria.solicitacao)}
                   {linhaAutoria(
                     "Versão da documentação:",

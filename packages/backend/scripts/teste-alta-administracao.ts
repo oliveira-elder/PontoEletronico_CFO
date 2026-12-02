@@ -639,7 +639,7 @@ async function main() {
   await rejeita(
     "criar Alta Administração pelo cadastro comum é recusado",
     () => gestao.createFuncionario({ ...base, matricula: "1", categoria: "ALTA_ADMINISTRACAO" }),
-    "Sistema → Alta Administração"
+    "Start / Super Admin → Alta Administração"
   );
   await rejeita(
     "criar funcionário sem matrícula é recusado",
@@ -679,7 +679,7 @@ async function main() {
   await rejeita(
     "migrar quem tem matrícula para Alta Administração é recusado",
     () => gestao.updateFuncionario("f-efetivo", { categoria: "ALTA_ADMINISTRACAO" }),
-    "Sistema → Alta Administração"
+    "Start / Super Admin → Alta Administração"
   );
   await rejeita(
     "Alta Administração não muda de categoria",

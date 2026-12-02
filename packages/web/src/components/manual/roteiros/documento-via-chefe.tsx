@@ -154,7 +154,7 @@ export const cancelarSolicitacao: Roteiro = {
                 </div>
               </div>
             )}
-            {e.cancelada && (
+            {!!e.cancelada && (
               <Cartao
                 emoji="🗂️"
                 tipo="Envio de Documento - Home Office"

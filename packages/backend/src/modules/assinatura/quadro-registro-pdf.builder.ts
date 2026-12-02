@@ -1,8 +1,10 @@
+import { lactanteTocaPeriodo, ROTULO_LACTANTE } from "../../utils/lactante";
 import * as fs from "fs";
 import * as path from "path";
 import { motivoInconsistencia, type RelatorioQuadroMensal } from "../../utils/historico-quadro";
 import { computeQuadroSignatoryHash, groupCodigoAssinatura } from "../../utils/assinatura-codigo";
 import { categoriaSemVisibilidadeBancoHoras } from "../../utils/categoria-jornada";
+import { nomeArquivoFolha, nomeMes } from "../../utils/nome-arquivo";
 
 const CATEGORIA_LABEL: Record<string, string> = {
   CONCURSADO: "Efetivo",
@@ -78,6 +80,8 @@ export interface ResumoBadgesPdf {
   saldoAcumuladoMesAnteriorMinutos: number;
   labelMesAnterior: string;
   saldoMesMinutos: number;
+  /** Viradas de ciclo (data-marco) no mês: o saldo do ciclo que fechou sai do total. */
+  zeragens?: Array<{ data: string; saldoZeradoMinutos: number }>;
   totalAcumuladoMinutos: number;
 }
 
@@ -148,6 +152,8 @@ export interface EspelhoExtrasPdf {
   horarioContratual: string;
   /** Multiplicadores do banco no mês (sáb/dom/feriado), quando aplicáveis. */
   multiplicadores?: { sabadoPct: number; domingoPct: number; feriadoPct: number };
+  /** Benefício da lactante (CLT art. 396), quando a funcionária o tem. */
+  lactacao?: { inicio: string; fim: string; minutosDia: number } | null;
 }
 
 /** Linha da síntese mensal do ciclo (espelha Julho/Agosto do front). */
@@ -248,7 +254,8 @@ const groupCode = groupCodigoAssinatura;
 /** Cabeçalho documental: logo do CFO + título lado a lado, filete vinho e texto introdutório. */
 function buildHeader(
   logoBase64: string | null,
-  docSubtitle = "RELATÓRIO DE PONTO DO FUNCIONÁRIO"
+  docSubtitle = "RELATÓRIO DE PONTO DO FUNCIONÁRIO",
+  periodo = ""
 ): unknown {
   const titulo = {
     width: "auto" as const,
@@ -297,6 +304,32 @@ function buildHeader(
   return {
     stack: [
       linhaCentralizada,
+      ...(periodo
+        ? [
+            {
+              table: {
+                widths: ["*", "auto", "*"],
+                body: [
+                  [
+                    { text: "" },
+                    {
+                      text: periodo,
+                      bold: true,
+                      fontSize: 13,
+                      color: "#FFFFFF",
+                      fillColor: "#6B0F1A",
+                      alignment: "center" as const,
+                      margin: [14, 3, 14, 3] as [number, number, number, number]
+                    },
+                    { text: "" }
+                  ]
+                ]
+              },
+              layout: "noBorders",
+              margin: [0, 5, 0, 0] as [number, number, number, number]
+            }
+          ]
+        : []),
       {
         canvas: [
           {
@@ -382,6 +415,25 @@ function blocoIdentificacao(titulo: string, linhas: Array<[string, string, strin
   };
 }
 
+/** Período em destaque no cabeçalho: "NOVEMBRO DE 2026" (ou o intervalo do ciclo). */
+function periodoDestaque(input: QuadroPdfInput): string {
+  const c = input.cicloBancoHoras;
+  const br = (iso: string) => iso.split("-").reverse().join("/");
+  return c
+    ? `${br(c.inicio)} a ${br(c.fim)}`
+    : `${nomeMes(input.mes).toUpperCase()} DE ${input.ano}`;
+}
+
+/** Título do arquivo PDF (aba do leitor): o mesmo padrão do nome do arquivo. */
+const infoPdf = (input: QuadroPdfInput, rascunho = false) => ({
+  title: input.cicloBancoHoras
+    ? `Banco de horas - ${periodoDestaque(input)}`
+    : nomeArquivoFolha(input.funcionario.user.name, input.mes, input.ano, { rascunho }).replace(
+        /\.pdf$/,
+        ""
+      )
+});
+
 /** Identificação do empregador, do trabalhador, período e jornada contratual (art. 84). */
 function buildFuncionarioCard(input: QuadroPdfInput): unknown {
   const { funcionario, mes, ano, cicloBancoHoras, espelho } = input;
@@ -397,6 +449,12 @@ function buildFuncionarioCard(input: QuadroPdfInput): unknown {
   const setor = funcionario.gerencia
     ? `${funcionario.gerencia.nome} (${funcionario.gerencia.sigla})`
     : (funcionario.section ?? "—");
+  const ultimoDiaMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(ano, mes, 0).getDate()).padStart(2, "0")}`;
+  const lactacaoNoPeriodo = lactanteTocaPeriodo(
+    espelho?.lactacao,
+    `${ano}-${String(mes).padStart(2, "0")}-01`,
+    ultimoDiaMes
+  );
   const jornada =
     espelho?.jornadaContratual ??
     (funcionario.jornadaHorasDia ? `${funcionario.jornadaHorasDia}h/dia` : "—");
@@ -427,7 +485,15 @@ function buildFuncionarioCard(input: QuadroPdfInput): unknown {
       ]),
       blocoIdentificacao("Período e jornada", [
         ["Período do relatório", periodoStr, "Data de emissão", emitido],
-        ["Jornada contratual", jornada, "Horário contratual", espelho?.horarioContratual ?? "—"]
+        ["Jornada contratual", jornada, "Horário contratual", espelho?.horarioContratual ?? "—"],
+        ...(lactacaoNoPeriodo
+          ? [
+              [
+                `Lactação (${ROTULO_LACTANTE})`,
+                `${fmtBr(espelho!.lactacao!.inicio)} a ${fmtBr(espelho!.lactacao!.fim)} · ${espelho!.lactacao!.minutosDia} min/dia`
+              ] as [string, string]
+            ]
+          : [])
       ])
     ]
   };
@@ -520,6 +586,10 @@ function buildTabelaDias(input: QuadroPdfInput): unknown {
       !ocultarBh
     ) {
       partes.push(`Banco de horas: ${d.multiplicadorPct}%`);
+    }
+    if (d.lactante) {
+      /* Só o artigo e o tempo do benefício usado no dia (0 = não usou). */
+      partes.push(`Art. 396: ${d.lactante.perdoadoMin} min`);
     }
     return partes.length ? `\n${partes.join("; ")}` : "";
   };
@@ -714,8 +784,15 @@ function buildTotais(input: QuadroPdfInput): unknown {
           valor: formatBadgeHoras(b.saldoAcumuladoMesAnteriorMinutos),
           color: cor(b.saldoAcumuladoMesAnteriorMinutos)
         },
+        ...(b.zeragens ?? []).map((z) => ({
+          label: `Zeragem do ciclo em ${z.data.split("-").reverse().join("/")} (data-marco)`,
+          valor: formatBadgeHoras(-z.saldoZeradoMinutos),
+          color: cor(-z.saldoZeradoMinutos)
+        })),
         {
-          label: "Banco de horas total (acumulado + saldo)",
+          label: b.zeragens?.length
+            ? "Banco de horas total (acumulado + saldo - zeragem)"
+            : "Banco de horas total (acumulado + saldo)",
           valor: formatBadgeHoras(b.totalAcumuladoMinutos),
           color: cor(b.totalAcumuladoMinutos)
         }
@@ -1329,7 +1406,10 @@ function buildAssinaturaRodape(
  * microtexto com o nº de registro e a página. Recortes/colagens de prints desalinham o padrão e
  * o microtexto denuncia de qual registro/página veio o pedaço.
  */
-export function buildFundoSeguranca(registro: string) {
+export function buildFundoSeguranca(
+  registro: string,
+  cores: { ondas: string; texto: string } = { ondas: "#EFE3E5", texto: "#E4D6D8" }
+) {
   return (paginaAtual: number, tamanho: { width: number; height: number }) => {
     const ondas: unknown[] = [];
     for (let y = 30, k = 0; y < tamanho.height - 20; y += 22, k++) {
@@ -1337,7 +1417,7 @@ export function buildFundoSeguranca(registro: string) {
       for (let x = 0; x <= tamanho.width; x += 6) {
         pontos.push({ x, y: y + 3.2 * Math.sin(x / 13 + k * 0.9) });
       }
-      ondas.push({ type: "polyline", lineWidth: 0.25, lineColor: "#EFE3E5", points: pontos });
+      ondas.push({ type: "polyline", lineWidth: 0.25, lineColor: cores.ondas, points: pontos });
     }
     const unidade = `${registro} · PÁG ${paginaAtual} · `;
     const linhaMicro = unidade.repeat(Math.ceil(tamanho.width / (unidade.length * 1.35)) + 1);
@@ -1346,7 +1426,7 @@ export function buildFundoSeguranca(registro: string) {
       micro.push({
         text: linhaMicro,
         fontSize: 2.6,
-        color: "#E4D6D8",
+        color: cores.texto,
         absolutePosition: { x: 4, y },
         noWrap: true
       });
@@ -1354,6 +1434,12 @@ export function buildFundoSeguranca(registro: string) {
     return [{ canvas: ondas, absolutePosition: { x: 0, y: 0 } }, ...micro];
   };
 }
+
+/**
+ * Folha de ponto: o padrão de segurança continua inteiro no arquivo, em cinza quase branco, para não
+ * poluir a leitura (some a olho nu; aparece ao realçar o contraste).
+ */
+const CORES_FUNDO_DISCRETO = { ondas: "#F9F9F9", texto: "#F8F8F8" };
 
 /** A seção do Resumo inicia na 2ª página; se a tabela já passou para a 2ª, segue junto. */
 const resumoPageBreakBefore = (node: {
@@ -1368,6 +1454,7 @@ export function buildQuadroPdfDocDefinition(input: QuadroPdfInput): Record<strin
   const sectionRegistros = "Marcações e jornada realizada";
   return {
     pageSize: "A4",
+    info: infoPdf(input),
     pageOrientation: ORIENTACAO_PAGINA,
     pageMargins: [25, 16, 25, ALTURA_RODAPE_ASSINATURA],
     defaultStyle: { font: "Helvetica", fontSize: 7 },
@@ -1404,7 +1491,7 @@ export function buildQuadroPdfDocDefinition(input: QuadroPdfInput): Record<strin
       totalValue: { fontSize: 9, bold: true, color: "#111111" }
     },
     content: [
-      buildHeader(input.logoBase64, docSubtitle),
+      buildHeader(input.logoBase64, docSubtitle, periodoDestaque(input)),
       buildFuncionarioCard(input),
       { text: sectionRegistros, style: "sectionTitle" },
       buildTabelaDias(input),
@@ -1424,7 +1511,7 @@ export function buildQuadroPdfDocDefinition(input: QuadroPdfInput): Record<strin
     pageBreakBefore: resumoPageBreakBefore,
     ...(input.registro
       ? {
-          background: buildFundoSeguranca(input.registro.numero),
+          background: buildFundoSeguranca(input.registro.numero, CORES_FUNDO_DISCRETO),
           watermark: {
             text: input.registro.numero,
             color: "#6B0F1A",
@@ -1477,6 +1564,7 @@ export function buildRascunhoPdfDocDefinition(input: QuadroPdfInput): Record<str
 
   return {
     pageSize: "A4",
+    info: infoPdf(input, true),
     pageOrientation: ORIENTACAO_PAGINA,
     pageMargins: [25, 16, 25, ALTURA_RODAPE_ASSINATURA],
     defaultStyle: { font: "Helvetica", fontSize: 7 },
@@ -1487,7 +1575,8 @@ export function buildRascunhoPdfDocDefinition(input: QuadroPdfInput): Record<str
         input.logoBase64,
         input.cicloBancoHoras
           ? "RELATÓRIO DO CICLO DE BANCO DE HORAS"
-          : "RELATÓRIO DE PONTO DO FUNCIONÁRIO"
+          : "RELATÓRIO DE PONTO DO FUNCIONÁRIO",
+        periodoDestaque(input)
       ),
       buildFuncionarioCard(input),
       {

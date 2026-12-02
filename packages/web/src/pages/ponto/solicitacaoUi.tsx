@@ -9,7 +9,13 @@ import {
 } from "../../components/icons";
 import { MSG_SOLICITACAO_APENAS_INFORMATIVA } from "../../utils/categoriaPonto";
 import { dataCivilPeriodo, hojeBrasiliaISO } from "../../utils/horario-brasilia";
-import { prazoDocumento, primeiroPeriodoFerias, textoPrazo } from "../../utils/feriasDocumentos";
+import {
+  dispensaDoPeriodo,
+  periodosDeFerias,
+  prazoDocumento,
+  primeiroPeriodoFerias,
+  textoPrazo
+} from "../../utils/feriasDocumentos";
 import { api } from "../../hooks/useApi";
 import { ProrrogarPrazoFeriasModal } from "../../components/ferias/ProrrogarPrazoFeriasModal";
 import { EnviarDocumentoFeriasModal } from "../../components/ferias/EnviarDocumentoFeriasModal";
@@ -264,6 +270,24 @@ function partesCorrecoesDia(itens: CorrecaoDiaItem[]): string[] {
   });
 }
 
+/** Correção lançada pelo RH (botão Corrigir da auditoria), e não pedida pelo funcionário. */
+export function correcaoLancadaPeloRh(
+  meta: Record<string, unknown> | null | undefined
+): { nome: string } | null {
+  if (!meta?.criadoPeloRH) return null;
+  return { nome: (meta.criadoPorNome as string) || "RH" };
+}
+
+/** Fui eu quem lançou esta correção do RH? (então a decisão cabe a outra pessoa). */
+export function euLanceiCorrecaoRh(
+  meta: Record<string, unknown> | null | undefined,
+  user: { id: string; name?: string } | null | undefined
+): boolean {
+  if (!user || !meta?.criadoPeloRH) return false;
+  if (meta.criadoPorUserId) return meta.criadoPorUserId === user.id;
+  return !!meta.criadoPorNome && meta.criadoPorNome === user.name;
+}
+
 /** Texto em 2ª pessoa para o funcionário na página de solicitações. */
 export function textoCorrecaoPontoFuncionario(s: {
   dataReferencia: string;
@@ -273,6 +297,14 @@ export function textoCorrecaoPontoFuncionario(s: {
   if (!meta) return "Solicitação de correção de ponto em análise.";
 
   const data = fmtDate(s.dataReferencia);
+
+  const rh = correcaoLancadaPeloRh(meta);
+  if (rh) {
+    const partes = Array.isArray(meta.correcoesDia)
+      ? partesCorrecoesDia(meta.correcoesDia as CorrecaoDiaItem[]).join("; ")
+      : "";
+    return `O RH (${rh.nome}) lançou uma correção no seu ponto de ${data}${partes ? `: ${partes}` : ""}. Você não fez este pedido.`;
+  }
 
   if (Array.isArray(meta.correcoesDia) && (meta.correcoesDia as unknown[]).length > 0) {
     const itens = meta.correcoesDia as CorrecaoDiaItem[];
@@ -321,6 +353,14 @@ export function textoResumo(s: SolicitacaoResumo): string {
   switch (s.tipo) {
     case "CORRECAO_PONTO": {
       if (!meta) return `${nome} solicita correção de ponto.`;
+
+      const rh = correcaoLancadaPeloRh(meta);
+      if (rh) {
+        const partes = Array.isArray(meta.correcoesDia)
+          ? partesCorrecoesDia(meta.correcoesDia as CorrecaoDiaItem[]).join("; ")
+          : "";
+        return `O RH (${rh.nome}) lançou correção no ponto de ${nome} em ${fmtDate(s.dataReferencia)}${partes ? `: ${partes}` : ""}.`;
+      }
 
       if (Array.isArray(meta.correcoesDia) && (meta.correcoesDia as unknown[]).length > 0) {
         const itens = meta.correcoesDia as CorrecaoDiaItem[];
@@ -481,8 +521,9 @@ export function TipoBadge({ tipo }: { tipo: string }) {
 
 /** Nome do RH que abriu o pedido em nome do funcionário (ou null). */
 function nomeRhCriador(meta: unknown): string | null {
-  const c = (meta as { criadaPorRh?: { nome?: string } } | null | undefined)?.criadaPorRh;
-  return c?.nome ?? null;
+  const m = meta as Record<string, unknown> | null | undefined;
+  const c = (m as { criadaPorRh?: { nome?: string } } | null | undefined)?.criadaPorRh;
+  return c?.nome ?? correcaoLancadaPeloRh(m)?.nome ?? null;
 }
 
 export function LogTimelineGestorHistorico({
@@ -774,7 +815,10 @@ export function SolicitacaoCardRH({
     ? docsFeriasRh.some((d) => d.tipo === "AVISO") && docsFeriasRh.some((d) => d.tipo === "RECIBO")
     : !!s.guiaMedicoUrl;
   const feriasAssinadas = docsFeriasRh ? !!s.metadados?.assinaturaFerias : !!s.documentoRetornoUrl;
-  const aguardandoFolhaAssinada = s.tipo === "FERIAS" && (!feriasDocsEnviados || !feriasAssinadas);
+  const aguardandoFolhaAssinada =
+    s.tipo === "FERIAS" &&
+    !dispensaDoPeriodo(s.metadados, 1) &&
+    (!feriasDocsEnviados || !feriasAssinadas);
   const bloqueadoAprovar = aguardandoRetornoConsulta || aguardandoFolhaAssinada;
 
   return (
@@ -1757,7 +1801,10 @@ export function AbonoDetalheBlock({ meta }: { meta: Record<string, unknown> | nu
       ) : null}
     </p>
   );
-  if (!periodos || (!tipoLicenca?.nome && !meta?.periodos && !meta?.creditoBanco)) {
+  if (
+    !periodos ||
+    (!tipoLicenca?.nome && !meta?.periodos && !meta?.creditoBanco && !meta?.abonoParcial)
+  ) {
     return (
       <>
         {blocoOrigem}
@@ -1769,6 +1816,11 @@ export function AbonoDetalheBlock({ meta }: { meta: Record<string, unknown> | nu
   const credito = Number(
     (meta?.creditoBanco as { minutosTotal?: number } | undefined)?.minutosTotal ?? 0
   );
+  /* Abono Parcial: pendente (reserva) ou já aprovado (virou crédito debitado do saldo). */
+  const parcialMin = Number(
+    (meta?.abonoParcial as { minutosTotal?: number } | undefined)?.minutosTotal ?? 0
+  );
+  const ehParcial = !!meta?.abonoParcialAprovado || parcialMin > 0;
   return (
     <div
       style={{
@@ -1821,9 +1873,32 @@ export function AbonoDetalheBlock({ meta }: { meta: Record<string, unknown> | nu
           📅 Cota do acordo coletivo · {diasCota} dia(s)
         </p>
       )}
-      {credito && credito > 0 && (
+      {parcialMin > 0 && (
         <p
-          title="Este abono usa tempo do banco de horas liberado pelo RH (já descontado do banco)"
+          title="Abono Parcial: será abatido do saldo positivo do banco de horas quando o RH aprovar"
+          style={{
+            margin: "6px 0 0",
+            display: "inline-block",
+            fontSize: 11.5,
+            fontWeight: 700,
+            padding: "2px 9px",
+            borderRadius: 999,
+            background: "rgba(37,99,235,0.08)",
+            color: "#1e40af",
+            border: "1px solid rgba(37,99,235,0.25)"
+          }}
+        >
+          ⏱ Abono Parcial · abate {Math.floor(parcialMin / 60)}h
+          {String(parcialMin % 60).padStart(2, "0")} do saldo positivo
+        </p>
+      )}
+      {credito > 0 && (
+        <p
+          title={
+            ehParcial
+              ? "Abono Parcial: tempo abatido do saldo positivo do banco de horas"
+              : "Este abono usa tempo do banco de horas liberado pelo RH (já descontado do banco)"
+          }
           style={{
             margin: "6px 0 0",
             display: "inline-block",
@@ -1836,8 +1911,8 @@ export function AbonoDetalheBlock({ meta }: { meta: Record<string, unknown> | nu
             border: "1px solid rgba(22,128,61,0.25)"
           }}
         >
-          ⏱ Tempo liberado pelo RH · {Math.floor(credito / 60)}h
-          {String(credito % 60).padStart(2, "0")}
+          ⏱ {ehParcial ? "Abono Parcial · abatido do saldo" : "Tempo liberado pelo RH"} ·{" "}
+          {Math.floor(credito / 60)}h{String(credito % 60).padStart(2, "0")}
         </p>
       )}
       {blocoOrigem}
@@ -1909,7 +1984,12 @@ export function DetalheAcaoRhFerias({
       {meta?.origem === "RH" && (
         <span>
           <strong>
-            {acao === "ALTERADA" ? "Alterado" : "Agendado"} pelo RH
+            {acao === "ALTERADA"
+              ? "Alterado"
+              : acao === "CONSOLIDADA"
+                ? "Consolidado"
+                : "Programado"}{" "}
+            pelo RH
             {meta?.rhNome ? ` — ${String(meta.rhNome)}` : ""}
           </strong>
           {rhResolvidoEm ? ` em ${quando(rhResolvidoEm)}` : ""}
@@ -1981,6 +2061,13 @@ export function FeriasDetalheBlock({ meta }: { meta: Record<string, unknown> | n
           <span style={{ fontWeight: 600 }}>{i + 1}º período:</span>{" "}
           {fmtDataPeriodoFerias(p.dataInicio)} a {fmtDataPeriodoFerias(p.dataFim)}{" "}
           <span style={{ color: "var(--ink-500)" }}>({p.dias} dias)</span>
+          {(() => {
+            const m = meta.adiantamento13Periodo as { inicio?: string; fim?: string } | undefined;
+            return m?.inicio === dataCivilPeriodo(p.dataInicio) &&
+              m?.fim === dataCivilPeriodo(p.dataFim) ? (
+              <span style={{ color: "#1e40af", fontWeight: 600 }}> · 13º adiantado</span>
+            ) : null;
+          })()}
         </p>
       ))}
       {diasVendidos > 0 ? (
@@ -1994,10 +2081,28 @@ export function FeriasDetalheBlock({ meta }: { meta: Record<string, unknown> | n
           </p>
         )
       )}
-      {typeof meta?.adiantamento13 === "boolean" && (
+      {meta?.adiantamento13Periodo ? (
         <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--ink-600)" }}>
-          Adiantamento da 1ª parcela do 13º: <strong>{meta.adiantamento13 ? "Sim" : "Não"}</strong>
+          Adiantamento da 1ª parcela do 13º:{" "}
+          <strong>
+            {(() => {
+              const m = meta.adiantamento13Periodo as { inicio: string; fim: string };
+              const i = periodos.findIndex(
+                (p) =>
+                  dataCivilPeriodo(p.dataInicio) === m.inicio &&
+                  dataCivilPeriodo(p.dataFim) === m.fim
+              );
+              return i >= 0 ? `${i + 1}º período` : "sim";
+            })()}
+          </strong>
         </p>
+      ) : (
+        typeof meta?.adiantamento13 === "boolean" && (
+          <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--ink-600)" }}>
+            Adiantamento da 1ª parcela do 13º:{" "}
+            <strong>{meta.adiantamento13 ? "Sim" : "Não"}</strong>
+          </p>
+        )
       )}
       {(periodos.length > 0 || diasVendidos > 0) && (
         <p
@@ -2062,6 +2167,32 @@ function docsFeriasDe(meta: Record<string, unknown> | null | undefined): DocFeri
   return Array.isArray(meta?.documentosFerias) ? (meta!.documentosFerias as DocFeriasMeta[]) : [];
 }
 
+/** Períodos cujos documentos foram formalizados por outros meios (sem Aviso/Recibo no sistema). */
+export function AvisoDispensaDocumentos({
+  meta
+}: {
+  meta: Record<string, unknown> | null | undefined;
+}) {
+  const dispensados = periodosDeFerias(meta)
+    .map((p) => ({ p, d: dispensaDoPeriodo(meta, p.ordem) }))
+    .filter((x) => !!x.d);
+  if (!dispensados.length) return null;
+  const br = (iso: string) => iso.split("-").reverse().join("/");
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+      {dispensados.map(({ p, d }) => (
+        <span key={p.ordem} style={{ color: "var(--ink-600)" }}>
+          <strong>
+            {p.ordem}º período ({br(p.inicio)} a {br(p.fim)}):
+          </strong>{" "}
+          Documento assinado fisicamente, dispensando nova assinatura. “{d!.observacao}”
+          {d!.porNome ? ` (${d!.porNome})` : ""}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Documentos de férias enviados pelo RH, cada um com a sua situação: assinado (link da
  * versão assinada + quem/quando/código), rejeitado (justificativa) ou aguardando.
@@ -2078,6 +2209,7 @@ export function LinksDocumentosFerias({
 }) {
   const docs = docsFeriasDe(meta);
   if (!docs.length) {
+    if (!guiaMedicoUrl) return <AvisoDispensaDocumentos meta={meta} />;
     return guiaMedicoUrl ? (
       <LinkDocumentoAnexado
         href={guiaMedicoUrl}
@@ -2089,6 +2221,7 @@ export function LinksDocumentosFerias({
   }
   return (
     <>
+      <AvisoDispensaDocumentos meta={meta} />
       {docs.map((d, i) => (
         <div key={i} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <LinkDocumentoAnexado
@@ -2468,14 +2601,17 @@ const CHIP_DOC: Record<string, { l: string; c: string; bg: string }> = {
 };
 
 /**
- * RH envia o Aviso e o Recibo de Férias SEPARADAMENTE (um botão para cada), acompanha a situação, o prazo e a
- * rejeição de cada um. Mesmo bloco para as férias pedidas pelo funcionário e para as configuradas pelo RH.
- * Aviso: o funcionário assina até o 1º dia de gozo e a assinatura aprova as férias. Recibo: até o fim do mês do término do gozo.
+ * RH envia o Aviso e o Recibo de Férias SEPARADAMENTE, POR PERÍODO (3 períodos = 6 documentos), com situação,
+ * prazo e rejeição de cada um. Período já iniciado formalizado por outros meios fica dispensado (com observação).
+ * Aviso: assinar até o 1º dia do período. Recibo: até o fim do mês do término do período.
  */
 export function BlocoDocumentosFeriasRh({
   s,
   onAtualizado,
-  compacto = false
+  compacto = false,
+  acoesPeriodo,
+  abaixoPeriodo,
+  rodape
 }: {
   s: {
     id: string;
@@ -2484,14 +2620,28 @@ export function BlocoDocumentosFeriasRh({
     metadados?: Record<string, unknown> | null;
   };
   onAtualizado: () => void;
-  /** Só os botões (cartão de Aprovações). */
+  /** Só os botões do 1º período (cartão de Aprovações). */
   compacto?: boolean;
+  /** Ações do período (Alterar/Cancelar), ao lado do título de cada período. */
+  acoesPeriodo?: (p: { ordem: number; inicio: string; fim: string }) => React.ReactNode;
+  /** Conteúdo logo abaixo do período (formulário da ação em andamento). */
+  abaixoPeriodo?: (ordem: number) => React.ReactNode;
+  /** Depois dos períodos (ex.: dias a reagendar). */
+  rodape?: React.ReactNode;
 }) {
-  const [aberto, setAberto] = useState<"AVISO" | "RECIBO" | "OUTROS" | null>(null);
+  const [aberto, setAberto] = useState<{
+    tipo: "AVISO" | "RECIBO" | "OUTROS";
+    ordem: number;
+  } | null>(null);
   const [prorrogar, setProrrogar] = useState<{
     tipo: "AVISO" | "RECIBO";
+    ordem: number;
     prazoAtual: string;
   } | null>(null);
+  const [dispensando, setDispensando] = useState<number | null>(null);
+  const [obsDispensa, setObsDispensa] = useState("");
+  const [erroDispensa, setErroDispensa] = useState("");
+  const [gravando, setGravando] = useState(false);
   const status = s.status ?? "";
   if (
     s.tipo !== "FERIAS" ||
@@ -2499,14 +2649,24 @@ export function BlocoDocumentosFeriasRh({
   ) {
     return null;
   }
-  const docs = docsFeriasDe(s.metadados);
-  const achar = (tipo: string) => docs.find((d) => d.tipo === tipo);
-  const periodo = primeiroPeriodoFerias(s.metadados);
+  const meta = s.metadados ?? null;
+  const periodos = periodosDeFerias(meta);
   const hoje = hojeBrasiliaISO();
+  const br = (iso: string) => iso.split("-").reverse().join("/");
+  const docsDe = (ordem: number): DocFeriasMeta[] =>
+    ordem === 1
+      ? docsFeriasDe(meta)
+      : ((meta?.rodadasFerias as Record<string, { documentos?: DocFeriasMeta[] }> | undefined)?.[
+          String(ordem)
+        ]?.documentos ?? []);
   const situacao = (d?: DocFeriasMeta) =>
     !d ? "PENDENTE" : d.urlAssinado ? "ASSINADO" : d.rejeicao ? "REJEITADO" : "ENVIADO";
+  const urlEnvio = (ordem: number, tipo: string) =>
+    ordem === 1
+      ? `/auditoria/rh/solicitacoes/${s.id}/ferias/documentos/${tipo}`
+      : `/auditoria/rh/solicitacoes/${s.id}/ferias/rodadas/${ordem}/documentos/${tipo}`;
 
-  const botao = (tipo: "AVISO" | "RECIBO" | "OUTROS", d?: DocFeriasMeta) => {
+  const botao = (ordem: number, tipo: "AVISO" | "RECIBO" | "OUTROS", d?: DocFeriasMeta) => {
     const sit = situacao(d);
     const assinado = sit === "ASSINADO";
     const reenvio = sit === "ENVIADO" || sit === "REJEITADO";
@@ -2516,19 +2676,24 @@ export function BlocoDocumentosFeriasRh({
         : tipo === "RECIBO"
           ? "Recibo de Férias"
           : "outro documento";
-    const bloqueadoAviso = tipo === "AVISO" && status === "APROVADA";
+    const bloqueadoAviso =
+      ordem === 1 && tipo === "AVISO" && status === "APROVADA" && !meta?.aprovadaSemFluxo;
+    const aguardaAprovacao = ordem > 1 && status !== "APROVADA";
+    const bloqueado = assinado || bloqueadoAviso || aguardaAprovacao;
     return (
       <button
         key={tipo}
         type="button"
-        disabled={assinado || bloqueadoAviso}
-        onClick={() => setAberto(tipo)}
+        disabled={bloqueado}
+        onClick={() => setAberto({ tipo, ordem })}
         title={
           assinado
             ? `${rot} já assinado`
             : bloqueadoAviso
               ? "O Aviso já foi assinado e as férias estão aprovadas"
-              : undefined
+              : aguardaAprovacao
+                ? "Disponível depois da aprovação das férias"
+                : undefined
         }
         style={{
           display: "flex",
@@ -2537,10 +2702,9 @@ export function BlocoDocumentosFeriasRh({
           padding: "7px 14px",
           border: "none",
           borderRadius: "var(--radius-md)",
-          background:
-            assinado || bloqueadoAviso ? "#9ca3af" : sit === "REJEITADO" ? "#b45309" : "#2f7d4f",
+          background: bloqueado ? "#9ca3af" : sit === "REJEITADO" ? "#b45309" : "#2f7d4f",
           color: "#fff",
-          cursor: assinado || bloqueadoAviso ? "not-allowed" : "pointer",
+          cursor: bloqueado ? "not-allowed" : "pointer",
           fontSize: 12,
           fontWeight: 600,
           whiteSpace: "nowrap"
@@ -2556,88 +2720,344 @@ export function BlocoDocumentosFeriasRh({
     );
   };
 
+  async function dispensar(ordem: number) {
+    if (obsDispensa.trim().length < 10) {
+      setErroDispensa("Informe como os documentos foram formalizados (mínimo de 10 caracteres).");
+      return;
+    }
+    setGravando(true);
+    setErroDispensa("");
+    try {
+      await api.post(`/auditoria/rh/solicitacoes/${s.id}/ferias/periodos/${ordem}/dispensa`, {
+        observacao: obsDispensa.trim()
+      });
+      setDispensando(null);
+      setObsDispensa("");
+      onAtualizado();
+    } catch (e) {
+      setErroDispensa((e as Error).message || "Não foi possível dispensar.");
+    } finally {
+      setGravando(false);
+    }
+  }
+
+  const primeiroDispensado = !!dispensaDoPeriodo(meta, 1);
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {!compacto && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {(["AVISO", "RECIBO"] as const).map((t) => {
-            const d = achar(t);
-            const sit = situacao(d);
-            const chip = CHIP_DOC[sit];
-            const prazoVig = periodo ? prazoDocumento(t, periodo, d?.prazoProrrogadoAte) : null;
-            const pz = prazoVig ? textoPrazo(prazoVig, hoje) : null;
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {compacto ? (
+        <div style={{ display: "flex", gap: 8, flexDirection: "column" }}>
+          {primeiroDispensado ? (
+            <AvisoDispensaDocumentos meta={meta} />
+          ) : (
+            <>
+              {botao(
+                1,
+                "AVISO",
+                docsDe(1).find((d) => d.tipo === "AVISO")
+              )}
+              {botao(
+                1,
+                "RECIBO",
+                docsDe(1).find((d) => d.tipo === "RECIBO")
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          {periodos.map((periodo) => {
+            const { ordem } = periodo;
+            const dispensa = dispensaDoPeriodo(meta, ordem);
+            const docs = docsDe(ordem);
+            const dias =
+              Math.round(
+                (Date.parse(`${periodo.fim}T12:00:00Z`) -
+                  Date.parse(`${periodo.inicio}T12:00:00Z`)) /
+                  86400000
+              ) + 1;
+            const fase =
+              periodo.fim < hoje
+                ? { t: "Usufruído", c: "#475569", bg: "rgba(71,85,105,0.10)" }
+                : periodo.inicio <= hoje
+                  ? { t: "Em andamento", c: "#8a6a00", bg: "rgba(247,196,55,0.18)" }
+                  : { t: "Programado", c: "#065f46", bg: "rgba(47,125,79,0.12)" };
+            const podeDispensar =
+              !dispensa &&
+              meta?.origem === "RH" &&
+              periodo.inicio <= hoje &&
+              !docs.some((d) => d.urlAssinado);
             return (
               <div
-                key={t}
+                key={ordem}
                 style={{
-                  display: "flex",
-                  gap: 8,
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  fontSize: 12.5
+                  border: "1px solid rgba(47,125,79,0.22)",
+                  borderRadius: "var(--radius-md)",
+                  background: "#fff",
+                  overflow: "hidden"
                 }}
               >
-                <strong style={{ minWidth: 118 }}>
-                  {t === "AVISO" ? "Aviso de Férias" : "Recibo de Férias"}
-                </strong>
-                <span
+                {/* Cabeçalho: datas, situação e ações do período */}
+                <div
                   style={{
-                    padding: "2px 8px",
-                    borderRadius: 999,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    color: chip.c,
-                    background: chip.bg
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                    padding: "8px 12px",
+                    background: "rgba(47,125,79,0.05)",
+                    borderBottom: "1px solid rgba(47,125,79,0.15)"
                   }}
                 >
-                  {chip.l}
-                </span>
-                {pz && sit !== "ASSINADO" && (
+                  <strong style={{ fontSize: 13, color: "var(--ink-900)" }}>
+                    {ordem}º período
+                  </strong>
+                  <span style={{ fontSize: 12.5, color: "var(--ink-700)" }}>
+                    {br(periodo.inicio)} a {br(periodo.fim)} · {dias} dias
+                  </span>
                   <span
                     style={{
-                      fontSize: 11.5,
-                      color: pz.vencido ? "var(--red)" : "var(--ink-500)",
-                      fontWeight: pz.vencido ? 700 : 400
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: fase.c,
+                      background: fase.bg
                     }}
                   >
-                    ⏱ {pz.texto}
+                    {fase.t}
                   </span>
-                )}
-                {d?.rejeicao && (
-                  <span style={{ fontSize: 11.5, color: "var(--red)" }}>
-                    “{d.rejeicao.justificativa}”
-                  </span>
-                )}
-                {d && prazoVig && sit !== "ASSINADO" && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setProrrogar({ tipo: t, prazoAtual: prazoVig })}
-                  >
-                    ⏱ Prorrogar prazo
-                  </button>
-                )}
+                  {(() => {
+                    const m = meta?.adiantamento13Periodo as
+                      | { inicio?: string; fim?: string }
+                      | undefined;
+                    return m?.inicio === periodo.inicio && m?.fim === periodo.fim ? (
+                      <span
+                        title="A 1ª parcela do 13º será adiantada junto com este período"
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: "#1e40af",
+                          background: "rgba(37,99,235,0.10)"
+                        }}
+                      >
+                        13º adiantado
+                      </span>
+                    ) : null;
+                  })()}
+                  <span style={{ flex: 1 }} />
+                  {acoesPeriodo?.(periodo)}
+                </div>
+
+                <div style={{ padding: "6px 12px 10px" }}>
+                  {dispensa ? (
+                    <p
+                      style={{
+                        margin: "4px 0 0",
+                        fontSize: 12,
+                        color: "var(--ink-600)",
+                        lineHeight: 1.5
+                      }}
+                    >
+                      <em>{dispensa.observacao}</em>
+                      {dispensa.porNome ? ` — ${dispensa.porNome}` : ""}
+                    </p>
+                  ) : (
+                    <>
+                      {(["AVISO", "RECIBO"] as const).map((t) => {
+                        const d = docs.find((x) => x.tipo === t);
+                        const sit = situacao(d);
+                        const chip = CHIP_DOC[sit];
+                        const prazoVig = prazoDocumento(t, periodo, d?.prazoProrrogadoAte);
+                        const pz = prazoVig ? textoPrazo(prazoVig, hoje) : null;
+                        const bloqueadoAviso =
+                          ordem === 1 &&
+                          t === "AVISO" &&
+                          status === "APROVADA" &&
+                          !meta?.aprovadaSemFluxo &&
+                          sit !== "ASSINADO";
+                        const aguarda = ordem > 1 && status !== "APROVADA";
+                        return (
+                          <div
+                            key={t}
+                            style={{
+                              display: "flex",
+                              gap: 8,
+                              alignItems: "center",
+                              flexWrap: "wrap",
+                              fontSize: 12.5,
+                              padding: "5px 0",
+                              borderBottom: t === "AVISO" ? "1px solid rgba(0,0,0,0.05)" : "none"
+                            }}
+                          >
+                            <span style={{ minWidth: 112, fontWeight: 600 }}>
+                              {t === "AVISO" ? "Aviso de Férias" : "Recibo de Férias"}
+                            </span>
+                            <span
+                              title={
+                                d?.assinatura?.em
+                                  ? `Assinado por ${d.assinatura.nome ?? ""} em ${fmtBrasilia(d.assinatura.em)}`
+                                  : undefined
+                              }
+                              style={{
+                                padding: "2px 8px",
+                                borderRadius: 999,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color: chip.c,
+                                background: chip.bg
+                              }}
+                            >
+                              {chip.l}
+                            </span>
+                            {pz && sit !== "ASSINADO" && (
+                              <span
+                                style={{
+                                  fontSize: 11.5,
+                                  color: pz.vencido ? "var(--red)" : "var(--ink-500)",
+                                  fontWeight: pz.vencido ? 700 : 400
+                                }}
+                              >
+                                {pz.texto}
+                              </span>
+                            )}
+                            {d?.rejeicao && (
+                              <span style={{ fontSize: 11.5, color: "var(--red)" }}>
+                                “{d.rejeicao.justificativa}”
+                              </span>
+                            )}
+                            <span style={{ flex: 1 }} />
+                            {d && (
+                              <a
+                                href={d.urlAssinado ?? d.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="btn btn-ghost btn-sm"
+                              >
+                                Ver
+                              </a>
+                            )}
+                            {d && prazoVig && sit !== "ASSINADO" && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() =>
+                                  setProrrogar({ tipo: t, ordem, prazoAtual: prazoVig })
+                                }
+                              >
+                                Prorrogar
+                              </button>
+                            )}
+                            {sit !== "ASSINADO" && !bloqueadoAviso && !aguarda && (
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => setAberto({ tipo: t, ordem })}
+                              >
+                                {d ? "Reenviar" : "Enviar"}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() => setAberto({ tipo: "OUTROS", ordem })}
+                          disabled={ordem > 1 && status !== "APROVADA"}
+                          style={{
+                            background: "none",
+                            border: "none",
+                            padding: 0,
+                            fontSize: 12,
+                            color: "var(--burgundy-600)",
+                            cursor: "pointer"
+                          }}
+                        >
+                          + Outro documento
+                        </button>
+                        {podeDispensar && dispensando !== ordem && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDispensando(ordem);
+                              setObsDispensa("");
+                              setErroDispensa("");
+                            }}
+                            style={{
+                              background: "none",
+                              border: "none",
+                              padding: 0,
+                              fontSize: 12,
+                              color: "var(--burgundy-600)",
+                              cursor: "pointer"
+                            }}
+                          >
+                            Dispensar documentos
+                          </button>
+                        )}
+                      </div>
+                      {dispensando === ordem && (
+                        <div
+                          style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}
+                        >
+                          <textarea
+                            rows={2}
+                            value={obsDispensa}
+                            onChange={(e) => setObsDispensa(e.target.value)}
+                            placeholder="Observações: como os documentos deste período foram formalizados (ex.: assinados em papel) — mín. 10 caracteres"
+                            style={{
+                              width: "100%",
+                              boxSizing: "border-box",
+                              padding: "7px 10px",
+                              border: "1px solid rgba(122,30,38,0.2)",
+                              borderRadius: "var(--radius-md)",
+                              fontFamily: "inherit",
+                              fontSize: 13
+                            }}
+                          />
+                          {erroDispensa && (
+                            <span style={{ fontSize: 12, color: "var(--red)" }}>
+                              {erroDispensa}
+                            </span>
+                          )}
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={gravando}
+                              onClick={() => void dispensar(ordem)}
+                            >
+                              {gravando ? "Gravando…" : "Confirmar dispensa"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={gravando}
+                              onClick={() => setDispensando(null)}
+                            >
+                              Voltar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {abaixoPeriodo?.(ordem)}
+                </div>
               </div>
             );
           })}
-        </div>
+          {rodape}
+        </>
       )}
-      <div
-        style={{
-          display: "flex",
-          gap: 8,
-          flexWrap: "wrap",
-          flexDirection: compacto ? "column" : "row"
-        }}
-      >
-        {botao("AVISO", achar("AVISO"))}
-        {botao("RECIBO", achar("RECIBO"))}
-        {!compacto && botao("OUTROS")}
-      </div>
       {prorrogar && (
         <ProrrogarPrazoFeriasModal
-          rotulo={prorrogar.tipo === "AVISO" ? "Aviso de Férias" : "Recibo de Férias"}
+          rotulo={`${prorrogar.tipo === "AVISO" ? "Aviso de Férias" : "Recibo de Férias"} (${prorrogar.ordem}º período)`}
           url={`/auditoria/rh/solicitacoes/${s.id}/ferias/documentos/${prorrogar.tipo}/prazo`}
+          ordem={prorrogar.ordem > 1 ? prorrogar.ordem : undefined}
           prazoAtual={prorrogar.prazoAtual}
           onClose={() => setProrrogar(null)}
           onSalvo={() => {
@@ -2648,8 +3068,8 @@ export function BlocoDocumentosFeriasRh({
       )}
       {aberto && (
         <EnviarDocumentoFeriasModal
-          tipo={aberto}
-          url={`/auditoria/rh/solicitacoes/${s.id}/ferias/documentos/${aberto}`}
+          tipo={aberto.tipo}
+          url={urlEnvio(aberto.ordem, aberto.tipo)}
           onClose={() => setAberto(null)}
           onEnviado={() => {
             setAberto(null);

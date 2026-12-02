@@ -17,11 +17,14 @@ import {
   LinksDocumentosFerias,
   AssinarDocumentosFerias,
   AssinarRodadasFerias,
+  AvisoDispensaDocumentos,
   AbonoDetalheBlock,
   AvisoInterjornadaBlock,
   LinkDocumentoAnexado,
   LogTimelineGestor,
-  textoCorrecaoPontoFuncionario
+  textoCorrecaoPontoFuncionario,
+  correcaoLancadaPeloRh,
+  TagOrigemFerias
 } from "./solicitacaoUi";
 import {
   MSG_SOLICITACAO_APENAS_INFORMATIVA,
@@ -35,10 +38,19 @@ import {
   dataCivilPeriodo
 } from "../../utils/horario-brasilia";
 import {
+  inicioEmQuinta,
   motivoVedacaoInicio,
   validarPeriodosEstagiario,
+  validarPeriodosFerias,
   type CalendarioFerias
 } from "../../utils/feriasRegras";
+import { periodosDeFerias } from "../../utils/feriasDocumentos";
+import { CampoAdiantamento13 } from "../../components/ferias/CampoAdiantamento13";
+import {
+  motivoSemAdiantamento13,
+  periodoPodeAdiantar13,
+  TEXTO_JANELA_ADIANTAMENTO13
+} from "../../utils/feriasAdiantamento13";
 import {
   SolicitanteProvider,
   useApiSolicitante
@@ -228,6 +240,19 @@ function mensagemStatusCorrecaoPonto(status: StatusSolicitacao): string {
   }
 }
 
+function mensagemStatusCorrecaoRh(status: StatusSolicitacao): string {
+  switch (status) {
+    case "AGUARDANDO_GESTOR_RH":
+      return "Aguardando a aprovação do Chefe de RH. Seu ponto só muda depois dela.";
+    case "APROVADA":
+      return "Aprovada pelo Chefe de RH. Seu histórico de ponto já reflete a alteração feita pelo RH.";
+    case "REJEITADA_RH":
+      return "Rejeitada pelo Chefe de RH. Seu ponto não foi alterado.";
+    default:
+      return "";
+  }
+}
+
 function StatusBadge({
   status,
   canceladaPorMim = false
@@ -240,7 +265,7 @@ function StatusBadge({
     PENDENTE: { label: "Aguardando Chefe", cls: "badge-amber" },
     AGUARDANDO_RH: { label: "Aguardando RH", cls: "badge-blue" },
     AGUARDANDO_DOCUMENTO_FUNCIONARIO: { label: "Aguardando seu documento", cls: "badge-amber" },
-    AGUARDANDO_GESTOR_RH: { label: "Aguardando Gerente de RH", cls: "badge-amber" },
+    AGUARDANDO_GESTOR_RH: { label: "Aguardando Chefe de RH", cls: "badge-amber" },
     APROVADA: { label: "Aprovada", cls: "badge-green" },
     REJEITADA: { label: "Rejeitada", cls: "badge-red" },
     REJEITADA_GESTOR: { label: "Rejeitada pelo Chefe", cls: "badge-red" },
@@ -1521,6 +1546,8 @@ interface PeriodoFerias {
   dataInicio: string;
   dataFim: string;
   dias: number;
+  /** Adiantamento da 1ª parcela do 13º neste período (só um período, entre 01/01 e 21/05). */
+  adiantamento13?: boolean;
 }
 
 interface CicloFerias {
@@ -1599,6 +1626,8 @@ function useCalendarioFerias(inicios: string[]): CalendarioFerias | null {
   return cal;
 }
 
+const SEM_CALENDARIO: CalendarioFerias = { diasUteis: [], feriados: [] };
+
 /** Erro de vedação do início (feriado/repouso), ou null — mesma regra do backend. */
 function erroVedacao(
   n: number,
@@ -1606,6 +1635,8 @@ function erroVedacao(
   dias: number,
   cal: CalendarioFerias | null
 ): string | null {
+  if (inicio && inicioEmQuinta(inicio))
+    return `Período ${n}: ${motivoVedacaoInicio(inicio, dias, cal ?? SEM_CALENDARIO)}`;
   if (!cal || !inicio) return null;
   const motivo = motivoVedacaoInicio(inicio, dias, cal);
   return motivo
@@ -1640,7 +1671,6 @@ function FormFerias({
     slotsPeriodosIniciais(cfg.feriasMaxPeriodos)
   );
   const [diasVenda, setDiasVenda] = useState(0);
-  const [adiantamento13, setAdiantamento13] = useState(false);
   const [descricao, setDescricao] = useState("");
   const [erros, setErros] = useState<string[]>([]);
   const calendarioFerias = useCalendarioFerias(periodos.map((p) => p.dataInicio));
@@ -1683,7 +1713,24 @@ function FormFerias({
       if ((saldo?.diasDisponiveis ?? 0) > 0) return "nova";
       return "indisponivel";
     }
-    if (cicloAtual.status === "EM_ANALISE") return "em_analise";
+    if (cicloAtual.status === "EM_ANALISE") {
+      /* Férias em análise (ex.: programadas pelo RH aguardando documentos) também podem ser
+         reagendadas, se ainda não há um pedido de reagendamento do funcionário em análise. */
+      const emAnalise = solicitacaoDoCiclo;
+      const pedidoPendente = solicitacoesFerias.some(
+        (s) =>
+          s.metadados?.alteracaoDeId === emAnalise?.id &&
+          !["APROVADA", "CANCELADA", "REJEITADA_GESTOR", "REJEITADA_RH"].includes(s.status)
+      );
+      if (emAnalise && !emAnalise.metadados?.alteracaoDeId && !pedidoPendente) return "alteracao";
+      return "em_analise";
+    }
+    /* Dias cancelados pelo RH aguardando nova data: sempre reagendamento, não nova solicitação. */
+    if (
+      solicitacaoDoCiclo?.status === "APROVADA" &&
+      ((solicitacaoDoCiclo.metadados?.periodosPendentes as unknown[] | undefined)?.length ?? 0) > 0
+    )
+      return "alteracao";
     /* Estagiário pode abrir nova solicitação enquanto houver saldo residual no ciclo
        (desconta o que já foi gozado). CLT: ciclo completo → só alteração. */
     if (isEstagiario && cicloAtual.diasDisponiveis > 0) return "nova";
@@ -1769,6 +1816,12 @@ function FormFerias({
       else next[idx].dias = 0;
       return next;
     });
+  }
+
+  function marcarAdiantamento13(idx: number, marcado: boolean) {
+    setPeriodos((prev) =>
+      prev.map((p, i) => ({ ...p, adiantamento13: i === idx ? marcado : false }))
+    );
   }
 
   function addPeriodo() {
@@ -1927,7 +1980,18 @@ function FormFerias({
           dias: p.dias
         })),
         diasVendidos: diasVendaEfetivo,
-        adiantamento13,
+        ...(() => {
+          const marcado = isEstagiario
+            ? undefined
+            : preenchidos.find(
+                (p) => p.adiantamento13 && periodoPodeAdiantar13(p.dataInicio, p.dataFim)
+              );
+          return marcado
+            ? { adiantamento13Periodo: { inicio: marcado.dataInicio, fim: marcado.dataFim } }
+            : isEstagiario
+              ? {}
+              : { adiantamento13: false };
+        })(),
         totalDiasGozo: totalDiasGozo,
         totalDias: totalDiasUtilizados,
         diasDisponiveis: diasDisponiveisCiclo,
@@ -2043,7 +2107,7 @@ function FormFerias({
             {saldoLoading
               ? "Carregando saldo de férias…"
               : isEstagiario
-                ? "Não há dias disponíveis neste ciclo. O saldo já foi totalmente gozado ou agendado, ou há solicitação em análise."
+                ? "Não há dias disponíveis neste ciclo. O saldo já foi totalmente usufruído ou programado, ou há solicitação em análise."
                 : "Não há dias disponíveis para nova solicitação neste ciclo. Se já configurou as férias, use a opção de mudança nos períodos ainda elegíveis (antecedência mínima)."}
           </div>
         )}
@@ -2082,8 +2146,8 @@ function FormFerias({
                 String(saldo.diasDisponiveis),
                 saldo.diasDisponiveis > 0 ? "var(--green)" : "var(--ink-500)"
               ],
-              ["Já gozados", String(saldo.diasGozados ?? 0), "var(--ink-700)"],
-              ["Agendados", String(saldo.diasAgendados ?? saldo.diasGozo), "var(--ink-700)"],
+              ["Já usufruídos", String(saldo.diasGozados ?? 0), "var(--ink-700)"],
+              ["Programados", String(saldo.diasAgendados ?? saldo.diasGozo), "var(--ink-700)"],
               ...(!saldo.isEstagiario
                 ? [["Já vendidos", String(saldo.diasVendidos), "var(--ink-700)"]]
                 : []),
@@ -2199,7 +2263,7 @@ function FormFerias({
               {diasDisponiveisCiclo !== 1 ? "s" : ""} disponível
               {diasDisponiveisCiclo !== 1 ? "eis" : ""}
               {diasJaGozadosCiclo > 0
-                ? ` (${diasJaGozadosCiclo} já gozado${diasJaGozadosCiclo !== 1 ? "s" : ""} neste ciclo)`
+                ? ` (${diasJaGozadosCiclo} já usufruído${diasJaGozadosCiclo !== 1 ? "s" : ""} neste ciclo)`
                 : ""}
               . Divida em blocos de 5 dias (até 3 períodos). Não é necessário zerar o saldo.
               {cicloAtual.liberaEm
@@ -2237,7 +2301,7 @@ function FormFerias({
             dias com 1 ano (blocos de 5 dias, até 3 períodos) · antecedência mín.{" "}
             {cfg.feriasAntecedenciaMinDias} dias · não pode começar nos{" "}
             {cfg.feriasVedacaoPreFeriadoDias} dia(s) que antecedem feriado ou repouso. Marcações
-            posteriores descontam o que já foi gozado.
+            posteriores descontam o que já foi usufruído.
           </>
         ) : (
           <>
@@ -2273,16 +2337,11 @@ function FormFerias({
         </div>
       )}
 
-      {/* Adiantamento da 1ª parcela do 13º (Lei 4.749): pode ser pedido junto às férias — oculto para estagiários */}
       {!isEstagiario && (
-        <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
-          <input
-            type="checkbox"
-            checked={adiantamento13}
-            onChange={(e) => setAdiantamento13(e.target.checked)}
-          />
-          Solicitar o adiantamento da 1ª parcela do 13º salário junto com as férias
-        </label>
+        <p style={{ margin: 0, fontSize: 12, color: "var(--ink-500)", lineHeight: 1.5 }}>
+          <strong>Adiantamento da 1ª parcela do 13º:</strong> marque no período desejado.{" "}
+          {TEXTO_JANELA_ADIANTAMENTO13}
+        </p>
       )}
 
       {/* Períodos — CLT: 3 pré-exibidos; estagiário: 1 obrigatório + N via botão */}
@@ -2331,7 +2390,7 @@ function FormFerias({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "1fr 1fr auto",
+              gridTemplateColumns: isEstagiario ? "1fr 1fr auto" : "1fr 1fr auto auto",
               gap: 10,
               alignItems: "flex-end"
             }}
@@ -2362,6 +2421,24 @@ function FormFerias({
                 onChange={(e) => updPeriodo(idx, "dataFim", e.target.value)}
               />
             </div>
+            {!isEstagiario && (
+              <CampoAdiantamento13
+                marcado={!!p.adiantamento13}
+                motivo={motivoSemAdiantamento13(
+                  p.dataInicio,
+                  p.dataFim,
+                  periodos.some(
+                    (q, k) =>
+                      k !== idx &&
+                      q.adiantamento13 &&
+                      periodoPodeAdiantar13(q.dataInicio, q.dataFim)
+                  )
+                )}
+                onChange={(v) => marcarAdiantamento13(idx, v)}
+                estiloRotulo={labelBase}
+                estiloCampo={input}
+              />
+            )}
             <div style={{ paddingBottom: 1 }}>
               <p
                 style={{
@@ -2568,8 +2645,8 @@ function SeletorCicloFerias({
                 {fmtPeriodoCurto(c.inicio)} – {fmtPeriodoCurto(c.fim)} · {c.diasDisponiveis}d
                 disponíveis
                 {c.diasVendidos > 0 ? ` · ${c.diasVendidos}d vendidos` : ""}
-                {(c.diasGozados ?? 0) > 0 ? ` · ${c.diasGozados}d gozados` : ""}
-                {(c.diasAgendados ?? 0) > 0 ? ` · ${c.diasAgendados}d agendados` : ""}
+                {(c.diasGozados ?? 0) > 0 ? ` · ${c.diasGozados}d usufruídos` : ""}
+                {(c.diasAgendados ?? 0) > 0 ? ` · ${c.diasAgendados}d programados` : ""}
               </p>
             </button>
           );
@@ -2676,112 +2753,115 @@ function FormFeriasAlteracao({
     feriasMaxDiasVenda: 10,
     feriasVedacaoPreFeriadoDias: 1
   };
-  const metaOriginal = solicitacaoOriginal.metadados;
-  const periodosOriginais =
-    (metaOriginal?.periodos as
-      | Array<{ dataInicio: string; dataFim: string; dias: number }>
-      | undefined) ?? [];
+  const metaOriginal = solicitacaoOriginal.metadados as Record<string, unknown> | null;
   const diasVendaOriginal = (metaOriginal?.diasVendidos as number | undefined) ?? 0;
   const cicloOriginal =
     cicloNumero ?? (metaOriginal?.cicloNumero != null ? Number(metaOriginal.cicloNumero) : null);
 
   const hojeIso = hojeBrasiliaISO();
   const minDataStr = somarDiasCivil(hojeIso, cfg.feriasAntecedenciaMinDias);
+  const br = (iso: string) => iso.split("-").reverse().join("/");
 
-  type PeriodoAlt = { dataInicio: string; dataFim: string; dias: number; bloqueado: boolean };
-  const [periodos, setPeriodos] = useState<PeriodoAlt[]>(() =>
-    periodosOriginais.map((p) => ({
-      dataInicio: dataCivilPeriodo(p.dataInicio),
-      dataFim: dataCivilPeriodo(p.dataFim),
+  const atuais = periodosDeFerias(metaOriginal);
+  const pendentes = Array.isArray(metaOriginal?.periodosPendentes)
+    ? (metaOriginal!.periodosPendentes as Array<{
+        id: string;
+        dias: number;
+        periodo: { inicio: string; fim: string };
+      }>)
+    : [];
+  /* Só se reagenda o que não começou e ainda respeita a antecedência; dias cancelados sempre. */
+  const alvos = [
+    ...atuais
+      .filter((p) => p.inicio > hojeIso && p.inicio >= minDataStr)
+      .map((p) => ({
+        chave: `p${p.ordem}`,
+        ordem: p.ordem as number | null,
+        pendenteId: null as string | null,
+        dias: diffDias(p.inicio, p.fim),
+        texto: `${p.ordem}º período: ${br(p.inicio)} a ${br(p.fim)}`
+      })),
+    ...pendentes.map((p) => ({
+      chave: `r${p.id}`,
+      ordem: null as number | null,
+      pendenteId: p.id as string | null,
       dias: p.dias,
-      bloqueado: dataCivilPeriodo(p.dataInicio) <= minDataStr
+      texto: `${p.dias} dias a reagendar (cancelado: ${br(p.periodo.inicio)} a ${br(p.periodo.fim)})`
     }))
-  );
-  const calendarioFerias = useCalendarioFerias(
-    periodos.filter((p) => !p.bloqueado).map((p) => p.dataInicio)
-  );
+  ];
+
+  const [escolha, setEscolha] = useState<string>(alvos.length === 1 ? alvos[0].chave : "");
+  const alvo = alvos.find((a) => a.chave === escolha) ?? null;
+  const [linhas, setLinhas] = useState<
+    Array<{ inicio: string; fim: string; adiantamento13?: boolean }>
+  >([{ inicio: "", fim: "" }]);
+  const calendarioFerias = useCalendarioFerias(linhas.map((l) => l.inicio).filter(Boolean));
   const [descricao, setDescricao] = useState("");
-  const [erros, setErros] = useState<string[]>([]);
 
-  function updPeriodo(idx: number, field: "dataInicio" | "dataFim", val: string) {
-    setPeriodos((prev) => {
-      const next = [...prev];
-      next[idx] = { ...next[idx], [field]: val };
-      const p = next[idx];
-      if (p.dataInicio && p.dataFim) next[idx].dias = diffDias(p.dataInicio, p.dataFim);
-      return next;
-    });
+  const mantidos = atuais
+    .filter((p) => p.ordem !== alvo?.ordem)
+    .map(({ inicio, fim }) => ({ inicio, fim }));
+  const preenchidas = linhas.filter((l) => l.inicio && l.fim);
+  /* Adiantamento do 13º: segue o período marcado antes, se ele não é o que está sendo reagendado. */
+  const marcadoOriginal = metaOriginal?.adiantamento13Periodo as
+    | { inicio: string; fim: string }
+    | undefined;
+  const adMantido =
+    !!marcadoOriginal &&
+    mantidos.some((m) => m.inicio === marcadoOriginal.inicio && m.fim === marcadoOriginal.fim);
+  const adNovo = adMantido
+    ? undefined
+    : preenchidas.find((l) => l.adiantamento13 && periodoPodeAdiantar13(l.inicio, l.fim));
+  const informados = preenchidas.reduce((s, l) => s + Math.max(0, diffDias(l.inicio, l.fim)), 0);
+  const conjunto = [...mantidos, ...preenchidas].sort((a, b) => (a.inicio < b.inicio ? -1 : 1));
+  const novosIdx = new Set(
+    conjunto.map((p, i) => (preenchidas.includes(p) ? i : -1)).filter((i) => i >= 0)
+  );
+  const restamPendentes = pendentes.some((p) => p.id !== alvo?.pendenteId);
+
+  const erros: string[] = [];
+  if (alvo && preenchidas.length === linhas.length) {
+    const comum = {
+      periodos: conjunto,
+      hoje: hojeIso,
+      calendario: calendarioFerias ?? CALENDARIO_PADRAO_FERIAS,
+      novos: novosIdx
+    };
+    const doConjunto = isEstagiario
+      ? validarPeriodosEstagiario({
+          ...comum,
+          maxPeriodoDias: 30,
+          regras: {
+            antecedenciaMinDias: cfg.feriasAntecedenciaMinDias,
+            vedacaoPreFeriadoDias: cfg.feriasVedacaoPreFeriadoDias
+          }
+        })
+      : validarPeriodosFerias({
+          ...comum,
+          diasVenda: diasVendaOriginal,
+          regras: {
+            antecedenciaMinDias: cfg.feriasAntecedenciaMinDias,
+            minimoGrandePeriodo: cfg.feriasMinimoGrandePeriodo,
+            minimoOutrosPeriodos: cfg.feriasMinimoOutrosPeriodos,
+            maxPeriodos: cfg.feriasMaxPeriodos,
+            maxDiasVenda: cfg.feriasMaxDiasVenda,
+            vedacaoPreFeriadoDias: cfg.feriasVedacaoPreFeriadoDias
+          }
+        });
+    erros.push(
+      ...doConjunto.filter((e) => !(restamPendentes && e.startsWith("Ao menos um período")))
+    );
+    if (informados !== alvo.dias) {
+      erros.push(`Os novos períodos devem somar ${alvo.dias} dias (agora: ${informados}).`);
+    }
   }
-
-  useEffect(() => {
-    const errs: string[] = [];
-    const editaveis = periodos.filter((p) => !p.bloqueado);
-
-    if (isEstagiario) {
-      const completos = periodos.every((p) => p.dataInicio && p.dataFim);
-      if (completos) {
-        errs.push(
-          ...validarPeriodosEstagiario({
-            periodos: periodos.map((p) => ({ inicio: p.dataInicio, fim: p.dataFim })),
-            maxPeriodoDias: 30,
-            regras: {
-              antecedenciaMinDias: cfg.feriasAntecedenciaMinDias,
-              vedacaoPreFeriadoDias: cfg.feriasVedacaoPreFeriadoDias
-            },
-            hoje: hojeIso,
-            calendario: calendarioFerias ?? CALENDARIO_PADRAO_FERIAS,
-            novos: new Set(periodos.map((p, i) => (p.bloqueado ? -1 : i)).filter((i) => i >= 0))
-          })
-        );
-      }
-      setErros(errs);
-      return;
-    }
-
-    editaveis.forEach((p) => {
-      if (!p.dataInicio || !p.dataFim) return;
-      const vedado = erroVedacao(
-        periodos.indexOf(p) + 1,
-        p.dataInicio,
-        cfg.feriasVedacaoPreFeriadoDias,
-        calendarioFerias
-      );
-      if (vedado) errs.push(vedado);
-      if (p.dataInicio < minDataStr)
-        errs.push(
-          `Período ${periodos.indexOf(p) + 1}: início deve ter pelo menos ${cfg.feriasAntecedenciaMinDias} dias de antecedência.`
-        );
-      if (p.dias > 0 && p.dias < cfg.feriasMinimoOutrosPeriodos)
-        errs.push(
-          `Período ${periodos.indexOf(p) + 1}: mínimo de ${cfg.feriasMinimoOutrosPeriodos} dias.`
-        );
-    });
-    const todosPreenchidos = editaveis.every((p) => p.dataInicio && p.dataFim);
-    if (
-      todosPreenchidos &&
-      editaveis.length > 0 &&
-      !periodos.some((p) => p.dias >= cfg.feriasMinimoGrandePeriodo)
-    ) {
-      errs.push(
-        `Ao menos um período deve ter no mínimo ${cfg.feriasMinimoGrandePeriodo} dias corridos.`
-      );
-    }
-    setErros(errs);
-  }, [periodos, cfg, minDataStr, hojeIso, isEstagiario, calendarioFerias]);
-
-  const podeEnviar =
-    periodos.some((p) => !p.bloqueado) &&
-    periodos.filter((p) => !p.bloqueado).every((p) => p.dataInicio && p.dataFim && p.dias > 0) &&
-    erros.length === 0;
+  const podeEnviar = !!alvo && preenchidas.length === linhas.length && erros.length === 0;
 
   const handleSubmit = () => {
-    if (!podeEnviar) return;
-    const primeiroInicio = periodos.reduce(
-      (m, p) => (!m || p.dataInicio < m ? p.dataInicio : m),
-      ""
-    );
-    const ultimoFim = periodos.reduce((m, p) => (!m || p.dataFim > m ? p.dataFim : m), "");
-    const totalDiasGozo = periodos.reduce((s, p) => s + p.dias, 0);
+    if (!podeEnviar || !alvo) return;
+    const primeiroInicio = conjunto[0].inicio;
+    const ultimoFim = conjunto[conjunto.length - 1].fim;
+    const totalDiasGozo = conjunto.reduce((s, p) => s + diffDias(p.inicio, p.fim), 0);
     onSubmit({
       tipo: "FERIAS",
       dataReferencia: instanteCivilBrasilia(primeiroInicio, "12:00:00").toISOString(),
@@ -2789,20 +2869,23 @@ function FormFeriasAlteracao({
       dataFim: instanteCivilBrasilia(ultimoFim, "23:59:59").toISOString(),
       descricao,
       metadados: {
-        periodos: periodos.map((p) => ({
+        periodos: conjunto.map((p) => ({
           /* Fuso de Brasília, como as demais datas da solicitação. */
-          dataInicio: instanteCivilBrasilia(p.dataInicio, "00:00:00").toISOString(),
-          dataFim: instanteCivilBrasilia(p.dataFim, "23:59:59").toISOString(),
-          dias: p.dias
+          dataInicio: instanteCivilBrasilia(p.inicio, "00:00:00").toISOString(),
+          dataFim: instanteCivilBrasilia(p.fim, "23:59:59").toISOString(),
+          dias: diffDias(p.inicio, p.fim)
         })),
         diasVendidos: diasVendaOriginal,
-        ...(typeof metaOriginal?.adiantamento13 === "boolean"
-          ? { adiantamento13: metaOriginal.adiantamento13 }
-          : {}),
+        ...(adMantido
+          ? { adiantamento13Periodo: marcadoOriginal }
+          : adNovo
+            ? { adiantamento13Periodo: { inicio: adNovo.inicio, fim: adNovo.fim } }
+            : {}),
         totalDiasGozo,
         totalDias: totalDiasGozo + diasVendaOriginal,
         alteracaoDeId: solicitacaoOriginal.id,
-        cicloNumero: cicloOriginal
+        cicloNumero: cicloOriginal,
+        ...(alvo.pendenteId ? { reagendarPendenteId: alvo.pendenteId } : {})
       }
     });
   };
@@ -2822,139 +2905,161 @@ function FormFeriasAlteracao({
     fontSize: 13,
     boxSizing: "border-box"
   };
-  const inputBloqueado: React.CSSProperties = {
-    ...input,
-    background: "var(--cream-100)",
-    color: "var(--ink-400)",
-    cursor: "not-allowed"
+  const aviso: React.CSSProperties = {
+    padding: "10px 14px",
+    borderRadius: "var(--radius-md)",
+    fontSize: 12.5,
+    lineHeight: 1.55
   };
 
-  const algumEditavel = periodos.some((p) => !p.bloqueado);
+  if (!alvos.length) {
+    const tudoPassado = !atuais.some((p) => p.inicio > hojeIso) && !pendentes.length;
+    return (
+      <div
+        style={{
+          ...aviso,
+          background: "rgba(122,30,38,0.05)",
+          border: "1px solid rgba(122,30,38,0.15)",
+          color: "var(--ink-700)"
+        }}
+      >
+        {tudoPassado
+          ? "Todos os períodos já foram usufruídos ou estão em andamento: não é permitido reagendar."
+          : `Nenhum período pode ser reagendado agora: os que restam começam em menos de ${cfg.feriasAntecedenciaMinDias} dias.`}
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div
         style={{
-          padding: "10px 14px",
+          ...aviso,
           background: "rgba(37,99,235,0.05)",
-          border: "1px solid rgba(37,99,235,0.2)",
-          borderRadius: "var(--radius-md)",
-          fontSize: 12,
-          color: "#1e40af",
-          lineHeight: 1.6
+          border: "1px solid rgba(37,99,235,0.15)",
+          color: "#1e40af"
         }}
       >
-        Solicitação de <strong>mudança de férias</strong>
-        {cicloOriginal != null ? ` (ciclo ${cicloOriginal})` : ""}.
-        {isEstagiario ? (
-          <>
-            {" "}
-            Estagiário: única regra é o saldo de 30 dias por ciclo — períodos livres para ajuste.
-          </>
-        ) : (
-          <>
-            {" "}
-            Períodos bloqueados (início em menos de {cfg.feriasAntecedenciaMinDias} dias) não podem
-            ser alterados. A venda de dias da solicitação original permanece inalterada.
-          </>
-        )}
+        <strong>Reagendamento de férias</strong>
+        {cicloOriginal != null ? ` (ciclo ${cicloOriginal})` : ""}. Escolha o período; os dias podem
+        ser redivididos. Valem a antecedência de {cfg.feriasAntecedenciaMinDias} dias e a aprovação
+        do chefe e do RH. Períodos usufruídos ou em andamento não mudam.
+        {solicitacaoOriginal.status !== "APROVADA" &&
+          " A programação atual ainda está em análise: ela é substituída quando o reagendamento for aprovado."}
       </div>
 
-      {!algumEditavel && !isEstagiario && (
-        <div
-          style={{
-            padding: "10px 14px",
-            background: "rgba(122,30,38,0.05)",
-            border: "1px solid rgba(122,30,38,0.15)",
-            borderRadius: "var(--radius-md)",
-            fontSize: 12.5,
-            color: "var(--ink-700)"
-          }}
-        >
-          Nenhum período está elegível para alteração no momento (todos com menos de{" "}
-          {cfg.feriasAntecedenciaMinDias} dias de antecedência).
-        </div>
-      )}
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <span style={labelBase}>Qual período deseja reagendar? *</span>
+        {alvos.map((a) => (
+          <label key={a.chave} style={{ display: "flex", gap: 8, fontSize: 13 }}>
+            <input
+              type="radio"
+              name="periodo-reagendar"
+              checked={escolha === a.chave}
+              onChange={() => {
+                setEscolha(a.chave);
+                setLinhas([{ inicio: "", fim: "" }]);
+              }}
+            />
+            {a.texto}
+          </label>
+        ))}
+      </div>
 
-      {periodos.map((p, idx) => (
-        <div
-          key={idx}
-          style={{
-            padding: "12px 14px",
-            background: p.bloqueado ? "var(--cream-100)" : "var(--cream-50)",
-            borderRadius: "var(--radius-md)",
-            border: `1px solid ${p.bloqueado ? "rgba(122,30,38,0.05)" : "rgba(122,30,38,0.10)"}`,
-            opacity: p.bloqueado ? 0.65 : 1
-          }}
-        >
-          <p
-            style={{
-              fontSize: 12,
-              fontWeight: 700,
-              color: p.bloqueado ? "var(--ink-400)" : "var(--burgundy-600)",
-              margin: "0 0 10px"
-            }}
-          >
-            {idx + 1}º Período{" "}
-            {p.bloqueado
-              ? "(bloqueado — menos de 30 dias)"
-              : isEstagiario
-                ? ""
-                : `(mín. ${cfg.feriasMinimoOutrosPeriodos} dias)`}
-          </p>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr auto",
-              gap: 10,
-              alignItems: "flex-end"
-            }}
-          >
-            <div>
-              <label style={labelBase}>Início</label>
-              <input
-                type="date"
-                style={p.bloqueado ? inputBloqueado : input}
-                value={p.dataInicio}
-                min={minDataStr}
-                disabled={p.bloqueado}
-                onChange={(e) => updPeriodo(idx, "dataInicio", e.target.value)}
-              />
-            </div>
-            <div>
-              <label style={labelBase}>Fim</label>
-              <input
-                type="date"
-                style={p.bloqueado ? inputBloqueado : input}
-                value={p.dataFim}
-                min={p.dataInicio || minDataStr}
-                disabled={p.bloqueado}
-                onChange={(e) => updPeriodo(idx, "dataFim", e.target.value)}
-              />
-            </div>
-            <div style={{ paddingBottom: 1 }}>
-              <p
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 16,
-                  fontWeight: 700,
-                  color:
-                    p.dias > 0
-                      ? p.bloqueado
-                        ? "var(--ink-400)"
-                        : "var(--green)"
-                      : "var(--ink-400)",
-                  margin: 0,
-                  textAlign: "center",
-                  minWidth: 52
-                }}
+      {alvo && (
+        <>
+          {linhas.map((l, idx) => (
+            <div
+              key={idx}
+              style={{
+                display: "grid",
+                gridTemplateColumns: isEstagiario ? "1fr 1fr auto auto" : "1fr 1fr auto auto auto",
+                gap: 10,
+                alignItems: "flex-end"
+              }}
+            >
+              <div>
+                <label style={labelBase}>Início</label>
+                <input
+                  type="date"
+                  style={input}
+                  value={l.inicio}
+                  min={minDataStr}
+                  onChange={(e) =>
+                    setLinhas((ls) =>
+                      ls.map((x, i) => (i === idx ? { ...x, inicio: e.target.value } : x))
+                    )
+                  }
+                />
+              </div>
+              <div>
+                <label style={labelBase}>Fim</label>
+                <input
+                  type="date"
+                  style={input}
+                  value={l.fim}
+                  min={l.inicio || minDataStr}
+                  onChange={(e) =>
+                    setLinhas((ls) =>
+                      ls.map((x, i) => (i === idx ? { ...x, fim: e.target.value } : x))
+                    )
+                  }
+                />
+              </div>
+              {!isEstagiario && (
+                <CampoAdiantamento13
+                  marcado={!!l.adiantamento13}
+                  motivo={
+                    adMantido
+                      ? "O adiantamento do 13º já está marcado em outro período."
+                      : motivoSemAdiantamento13(
+                          l.inicio,
+                          l.fim,
+                          linhas.some(
+                            (q, k) =>
+                              k !== idx &&
+                              q.adiantamento13 &&
+                              periodoPodeAdiantar13(q.inicio, q.fim)
+                          )
+                        )
+                  }
+                  onChange={(v) =>
+                    setLinhas((ls) =>
+                      ls.map((x, i) => ({ ...x, adiantamento13: i === idx ? v : false }))
+                    )
+                  }
+                  estiloRotulo={labelBase}
+                  estiloCampo={input}
+                />
+              )}
+              <strong style={{ minWidth: 40, paddingBottom: 10, fontSize: 13 }}>
+                {l.inicio && l.fim ? `${diffDias(l.inicio, l.fim)}d` : "—"}
+              </strong>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={linhas.length === 1}
+                aria-label="Remover período"
+                onClick={() => setLinhas((ls) => ls.filter((_, i) => i !== idx))}
               >
-                {p.dias > 0 ? `${p.dias}d` : "—"}
-              </p>
+                −
+              </button>
             </div>
+          ))}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setLinhas((ls) => [...ls, { inicio: "", fim: "" }])}
+            >
+              + Dividir em mais um período
+            </button>
+            <span style={{ fontSize: 12.5, color: "var(--ink-600)" }}>
+              {informados} de {alvo.dias} dias
+            </span>
           </div>
-        </div>
-      ))}
+        </>
+      )}
 
       {erros.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -2967,18 +3072,18 @@ function FormFeriasAlteracao({
       )}
 
       <div>
-        <label style={labelBase}>Motivo da alteração</label>
+        <label style={labelBase}>Motivo do reagendamento</label>
         <textarea
           style={{ ...input, resize: "vertical" }}
           rows={3}
           value={descricao}
           onChange={(e) => setDescricao(e.target.value)}
-          placeholder="Descreva o motivo da alteração (opcional)..."
+          placeholder="Descreva o motivo (opcional)..."
         />
       </div>
 
       <button className="btn btn-primary" disabled={enviando || !podeEnviar} onClick={handleSubmit}>
-        {enviando ? "Enviando…" : "Solicitar Alteração"}
+        {enviando ? "Enviando…" : "Solicitar reagendamento"}
       </button>
     </div>
   );
@@ -3058,6 +3163,8 @@ interface CreditoBancoRh {
   /** Config: pode pedir abono além do tempo liberado (o liberado é usado primeiro). */
   permitirAlemLimite?: boolean;
   liberacoes: Array<{ validaAte: string; disponivelMinutos: number }>;
+  /** Abono Parcial: abate do saldo positivo do banco (config de abono livre ligada). */
+  abonoParcial?: { disponivel: boolean; saldoPositivoMinutos: number };
 }
 
 const fmtHMCredito = (min: number) =>
@@ -3090,6 +3197,8 @@ function FormAbono({
   /* Abono diário da cota do acordo coletivo (saldo de dias); separado do tempo liberado. */
   const [cota, setCota] = useState<CotaAbono | null>(null);
   const [usarCota, setUsarCota] = useState(false);
+  /* Tipo de abono: "Abono" (tradicional) ou "Abono Parcial" (abate do saldo positivo do banco). */
+  const [modoAbono, setModoAbono] = useState<"ABONO" | "PARCIAL">("ABONO");
 
   const apiSol = useApiSolicitante();
   useEffect(() => {
@@ -3121,7 +3230,7 @@ function FormAbono({
     ])
   );
   useEffect(() => {
-    if (usarCota || !usarCredito || !preenchidas || erros.length > 0) {
+    if (usarCota || (modoAbono === "ABONO" && !usarCredito) || !preenchidas || erros.length > 0) {
       setSimulacao(null);
       setErroSimulacao(null);
       return;
@@ -3158,10 +3267,17 @@ function FormAbono({
       ativo = false;
       clearTimeout(t);
     };
-  }, [usarCredito, usarCota, chavePeriodos]);
+  }, [usarCredito, usarCota, modoAbono, chavePeriodos]);
 
+  const parcialDisponivel = !!credito?.abonoParcial?.disponivel;
+  const parcial = modoAbono === "PARCIAL" && parcialDisponivel;
+  const saldoPositivo = credito?.abonoParcial?.saldoPositivoMinutos ?? 0;
+  const parcialOk =
+    !parcial ||
+    (!!simulacao && simulacao.minutosTotal > 0 && simulacao.minutosTotal <= saldoPositivo);
   const permitirAlem = !!credito?.permitirAlemLimite;
   const creditoOk =
+    parcial ||
     !usarCredito ||
     (!!simulacao &&
       (permitirAlem ||
@@ -3180,7 +3296,11 @@ function FormAbono({
   }
   /* Abono livre desligado e sem tempo liberado: não há como pedir abono (exceto pela cota). */
   const abonoBloqueado =
-    !usarCota && !!credito && !credito.permitirAlemLimite && credito.disponivelMinutos <= 0;
+    !parcial &&
+    !usarCota &&
+    !!credito &&
+    !credito.permitirAlemLimite &&
+    credito.disponivelMinutos <= 0;
   const podeEnviar =
     preenchidas &&
     erros.length === 0 &&
@@ -3188,6 +3308,7 @@ function FormAbono({
     !!descricao.trim() &&
     !enviando &&
     (usarCota || creditoOk) &&
+    parcialOk &&
     !abonoBloqueado;
 
   const atualizar = (idx: number, campos: Partial<LinhaAbono>) =>
@@ -3243,7 +3364,13 @@ function FormAbono({
             : null,
           horarioFim: linhaParcial(l) ? normalizarHorarioParcial(l.horaFim) || l.horaFim : null
         })),
-        ...(usarCota ? { usarCotaAbono: true } : usarCredito ? { usarCreditoBanco: true } : {}),
+        ...(parcial
+          ? { usarAbonoParcial: true }
+          : usarCota
+            ? { usarCotaAbono: true }
+            : usarCredito
+              ? { usarCreditoBanco: true }
+              : {}),
         ...(documentoBase64 ? { documentoBase64, documentoMime, nomeArquivo } : {})
       }
     });
@@ -3323,12 +3450,101 @@ function FormAbono({
         </ul>
       </div>
 
+      {parcialDisponivel && (
+        <div>
+          <p style={{ margin: "0 0 6px", fontSize: 12, fontWeight: 600, color: "var(--ink-700)" }}>
+            Tipo de abono
+          </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {(
+              [
+                ["ABONO", "Abono"],
+                ["PARCIAL", "Abono Parcial"]
+              ] as const
+            ).map(([valor, rotulo]) => (
+              <button
+                key={valor}
+                type="button"
+                onClick={() => {
+                  setModoAbono(valor);
+                  if (valor === "PARCIAL") setUsarCota(false);
+                }}
+                style={{
+                  padding: "7px 16px",
+                  borderRadius: 999,
+                  border:
+                    modoAbono === valor
+                      ? "1px solid var(--burgundy-600)"
+                      : "1px solid rgba(122,30,38,0.18)",
+                  background: modoAbono === valor ? "var(--burgundy-600)" : "#fff",
+                  color: modoAbono === valor ? "#fff" : "var(--ink-700)",
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  cursor: "pointer"
+                }}
+              >
+                {rotulo}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {parcial && (
+        <div
+          style={{
+            padding: "12px 14px",
+            background: "rgba(37,99,235,0.05)",
+            border: "1px solid rgba(37,99,235,0.2)",
+            borderRadius: "var(--radius-md)",
+            fontSize: 12.5,
+            color: "var(--ink-700)",
+            lineHeight: 1.55
+          }}
+        >
+          <p style={{ margin: "0 0 4px", fontWeight: 700, color: "#1e40af" }}>
+            Abono Parcial: {fmtHMCredito(saldoPositivo)} de saldo positivo disponível
+          </p>
+          <p style={{ margin: "0 0 6px" }}>
+            O tempo do abono é abatido do <strong>saldo positivo</strong> do seu banco de horas, e o
+            banco não fica negativo. Depois de aprovado pelo chefe e pelo RH, o desconto aparece no
+            extrato do banco de horas.
+          </p>
+          {!preenchidas || erros.length > 0 ? (
+            <span style={{ color: "var(--ink-500)" }}>
+              Informe os períodos para calcular o tempo abatido.
+            </span>
+          ) : erroSimulacao ? (
+            <span style={{ color: "var(--red)" }}>⚠ {erroSimulacao}</span>
+          ) : simulacao ? (
+            simulacao.minutosTotal <= 0 ? (
+              <span style={{ color: "var(--red)" }}>
+                ⚠ Os dias escolhidos não consomem tempo (fim de semana ou feriado). Escolha dias
+                úteis.
+              </span>
+            ) : simulacao.minutosTotal > saldoPositivo ? (
+              <span style={{ color: "var(--red)" }}>
+                ⚠ O abono consome {fmtHMCredito(simulacao.minutosTotal)}, mas o saldo positivo livre
+                é de {fmtHMCredito(saldoPositivo)}.
+              </span>
+            ) : (
+              <span>
+                Este abono abate <strong>{fmtHMCredito(simulacao.minutosTotal)}</strong> do saldo;
+                sobram <strong>{fmtHMCredito(saldoPositivo - simulacao.minutosTotal)}</strong>.
+              </span>
+            )
+          ) : (
+            <span style={{ color: "var(--ink-500)" }}>Calculando…</span>
+          )}
+        </div>
+      )}
+
       <CotaAbonoCard
         url={apiSol.url("/ponto/abono/cota")}
         onCarregou={setCota}
         recarregar={enviando ? 1 : 0}
       />
-      {cota && cota.cotaDias > 0 && (
+      {!parcial && cota && cota.cotaDias > 0 && (
         <label
           style={{
             display: "flex",
@@ -3386,7 +3602,7 @@ function FormAbono({
       )}
 
       {/* Tempo liberado pelo RH */}
-      {!usarCota && credito && credito.disponivelMinutos > 0 && (
+      {!parcial && !usarCota && credito && credito.disponivelMinutos > 0 && (
         <div
           style={{
             padding: "12px 14px",
@@ -4307,7 +4523,7 @@ function AlterarFeriasModal({
           background: "#fff",
           borderRadius: "var(--radius-xl)",
           width: "100%",
-          maxWidth: 560,
+          maxWidth: 820,
           maxHeight: "calc(100dvh - 32px)",
           boxShadow: "0 24px 64px -16px rgba(10,5,6,0.30)",
           display: "flex",
@@ -4397,6 +4613,7 @@ export function NovaModal({
 }) {
   const [tipo, setTipo] = useState<TipoSolicitacao | null>(null);
   const [dispensar, setDispensar] = useState(false);
+  const [jaAprovada, setJaAprovada] = useState(false);
   const [justDispensa, setJustDispensa] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [ok, setOk] = useState(false);
@@ -4416,15 +4633,15 @@ export function NovaModal({
     setEnviando(true);
     setErro("");
     try {
-      if (rhFuncionario && dispensar && justDispensa.trim().length < 10) {
-        throw new Error("Informe a justificativa da dispensa (mínimo de 10 caracteres).");
+      if (rhFuncionario && (dispensar || jaAprovada) && justDispensa.trim().length < 10) {
+        throw new Error("Informe a justificativa (mínimo de 10 caracteres).");
       }
       const nova = rhFuncionario
         ? await api.post<Solicitacao>(
             `/auditoria/rh/funcionarios/${rhFuncionario.id}/solicitacoes`,
             {
               ...data,
-              rh: { dispensarPrazos: dispensar, justificativa: justDispensa.trim() }
+              rh: { dispensarPrazos: dispensar, jaAprovada, justificativa: justDispensa.trim() }
             }
           )
         : await api.post<Solicitacao>("/ponto/solicitacoes", data);
@@ -4468,7 +4685,8 @@ export function NovaModal({
             background: "#fff",
             borderRadius: "var(--radius-xl)",
             width: "100%",
-            maxWidth: tipo === "ATESTADO" ? 940 : rhFuncionario ? 760 : 560,
+            maxWidth:
+              tipo === "ATESTADO" ? 940 : tipo === "FERIAS" ? 800 : rhFuncionario ? 760 : 560,
             maxHeight: "calc(100dvh - 32px)",
             boxShadow: "0 24px 64px -16px rgba(10,5,6,0.30)",
             display: "flex",
@@ -4570,20 +4788,46 @@ export function NovaModal({
                       Segue o mesmo fluxo do funcionário (chefe → RH) e fica marcada como feita pelo
                       RH. Férias: use a aba Férias. Correção de ponto: use o Histórico.
                     </p>
-                    <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      <input
-                        type="checkbox"
-                        checked={dispensar}
-                        onChange={(e) => setDispensar(e.target.checked)}
-                      />
-                      <span>Dispensar prazos e regras de antecedência (exige justificativa)</span>
-                    </label>
-                    {dispensar && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 22px" }}>
+                      <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <input
+                          type="checkbox"
+                          checked={dispensar}
+                          onChange={(e) => setDispensar(e.target.checked)}
+                        />
+                        <span>Dispensar prazos e regras de antecedência (exige justificativa)</span>
+                      </label>
+                      <label
+                        style={{ display: "flex", gap: 8, alignItems: "center" }}
+                        title="Para demandas já aprovadas em sistemas ou fluxos legados"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={jaAprovada}
+                          onChange={(e) => setJaAprovada(e.target.checked)}
+                        />
+                        <span>
+                          Já aprovada: registrar sem passar pelo fluxo (exige justificativa)
+                        </span>
+                      </label>
+                    </div>
+                    {jaAprovada && (
+                      <p style={{ margin: "6px 0 0", color: "var(--ink-600)" }}>
+                        A solicitação nasce <strong>aprovada</strong>, sem chefe nem aprovação do
+                        RH, e a mudança é aplicada agora. Fica marcada como registrada pelo RH, com
+                        a sua justificativa.
+                      </p>
+                    )}
+                    {(dispensar || jaAprovada) && (
                       <textarea
                         rows={2}
                         value={justDispensa}
                         onChange={(e) => setJustDispensa(e.target.value)}
-                        placeholder="Justificativa da dispensa (mín. 10 caracteres)"
+                        placeholder={
+                          jaAprovada
+                            ? "Justificativa e origem da aprovação (ex.: aprovada no sistema legado em …) — mín. 10 caracteres"
+                            : "Justificativa da dispensa (mín. 10 caracteres)"
+                        }
                         style={{
                           width: "100%",
                           boxSizing: "border-box",
@@ -4690,13 +4934,22 @@ function AtestadoGuiaSection({
   if (isFerias && Array.isArray(s.metadados?.documentosFerias)) {
     return (
       <>
+        <AvisoDispensaDocumentos meta={s.metadados} />
         <AssinarDocumentosFerias solicitacao={s} onAssinado={onAtualizado} />
         <AssinarRodadasFerias solicitacao={s} onAssinado={onAtualizado} />
       </>
     );
   }
   if (isFerias && s.status === "APROVADA" && s.metadados?.rodadasFerias) {
-    return <AssinarRodadasFerias solicitacao={s} onAssinado={onAtualizado} />;
+    return (
+      <>
+        <AvisoDispensaDocumentos meta={s.metadados} />
+        <AssinarRodadasFerias solicitacao={s} onAssinado={onAtualizado} />
+      </>
+    );
+  }
+  if (isFerias && !s.guiaMedicoUrl && !s.documentoRetornoUrl) {
+    return <AvisoDispensaDocumentos meta={s.metadados} />;
   }
 
   if (!s.guiaMedicoUrl && !s.documentoRetornoUrl) return null;
@@ -4970,12 +5223,16 @@ function SolicitacaoCard({
   const meta = s.metadados;
   const tipo = s.tipo as TipoSolicitacao;
   const isCorrecaoPonto = tipo === "CORRECAO_PONTO";
+  const correcaoDoRh = isCorrecaoPonto ? correcaoLancadaPeloRh(meta) : null;
+  /* Férias consolidadas pelo RH: o cartão de períodos já mostra quem, quando e a justificativa. */
+  const feriasConsolidada = tipo === "FERIAS" && meta?.acaoRh === "CONSOLIDADA";
 
   let subInfo: React.ReactNode = null;
   if (isCorrecaoPonto && meta) {
     subInfo = (
       <span>
-        Dia {fmtDate(s.dataReferencia)} · aberta em {fmtDateTime(s.createdAt)}
+        Dia {fmtDate(s.dataReferencia)} · {correcaoDoRh ? "lançada pelo RH" : "aberta"} em{" "}
+        {fmtDateTime(s.createdAt)}
       </span>
     );
   } else if (tipo === "DAY_OFF") {
@@ -5043,7 +5300,11 @@ function SolicitacaoCard({
     }
   }
 
-  const statusInfo = isCorrecaoPonto ? mensagemStatusCorrecaoPonto(s.status) : "";
+  const statusInfo = !isCorrecaoPonto
+    ? ""
+    : correcaoDoRh
+      ? mensagemStatusCorrecaoRh(s.status)
+      : mensagemStatusCorrecaoPonto(s.status);
   const statusInfoCor =
     s.status === "APROVADA"
       ? "#065f46"
@@ -5087,6 +5348,7 @@ function SolicitacaoCard({
               }}
             >
               {TIPO_LABEL[tipo] ?? tipo}
+              {correcaoDoRh && <TagOrigemFerias meta={{ origem: "RH" }} />}
               {s.apenasInformativo && (
                 <span
                   title={MSG_SOLICITACAO_APENAS_INFORMATIVA}
@@ -5169,12 +5431,14 @@ function SolicitacaoCard({
           )}
           {s.descricao && (
             <p style={{ fontSize: 12.5, color: "var(--ink-600)", lineHeight: 1.5, margin: 0 }}>
-              <span style={{ fontWeight: 600, color: "var(--ink-700)" }}>Sua justificativa: </span>
+              <span style={{ fontWeight: 600, color: "var(--ink-700)" }}>
+                {correcaoDoRh ? "Justificativa do RH: " : "Sua justificativa: "}
+              </span>
               {s.descricao}
             </p>
           )}
         </>
-      ) : (
+      ) : feriasConsolidada ? null : (
         <p style={{ fontSize: 13, color: "var(--ink-700)", lineHeight: 1.6, margin: 0 }}>
           {s.descricao}
         </p>
@@ -5278,7 +5542,7 @@ function SolicitacaoCard({
           <CancelarSolicitacao s={s} onAtualizado={onAtualizado} />
         )}
 
-      {(s.gestorObservacao || s.rhObservacao || s.observacaoGestor) && (
+      {(s.gestorObservacao || (!feriasConsolidada && s.rhObservacao) || s.observacaoGestor) && (
         <div
           style={{
             marginTop: 10,
@@ -5305,7 +5569,7 @@ function SolicitacaoCard({
               <strong>Chefe:</strong> {s.gestorObservacao}
             </p>
           )}
-          {s.rhObservacao && (
+          {!feriasConsolidada && s.rhObservacao && (
             <p style={{ fontSize: 12, color: "#065f46", margin: 0, lineHeight: 1.45 }}>
               <strong>RH:</strong> {s.rhObservacao}
             </p>

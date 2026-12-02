@@ -31,7 +31,7 @@ export function solicitacao(o: {
         <Shell ativo="solicitacoes" e={e}>
           <Pagina e={e} lista={e.enviado ? o.cartao : undefined} />
         </Shell>
-        {e.modal && !e.sucesso && (
+        {!!e.modal && !e.sucesso && (
           <Janela
             titulo={e.tipo === o.tipo ? o.tituloModal : "Nova Solicitação"}
             voltar={e.tipo === o.tipo}
@@ -39,7 +39,7 @@ export function solicitacao(o: {
             {e.tipo === o.tipo ? o.form(e) : <Seletor />}
           </Janela>
         )}
-        {e.sucesso && <SucessoJanela titulo={o.sucesso.titulo} texto={o.sucesso.texto} />}
+        {!!e.sucesso && <SucessoJanela titulo={o.sucesso.titulo} texto={o.sucesso.texto} />}
       </>
     ),
     passos: [

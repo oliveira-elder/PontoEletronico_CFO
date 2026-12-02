@@ -122,7 +122,7 @@ const origem = { ipReal: "1.1.1.1", ipGateway: null, userAgent: "t" };
   let e = await erro(
     audSvc.gestorResolverSolicitacao("s1", "APROVAR", "ok", "sub-gerente", false, undefined, true)
   );
-  ok("depois do chefe, o Gerente de RH não decide de novo", !!e);
+  ok("depois do chefe, o Chefe de RH não decide de novo", !!e);
 
   sol = novaSol("PENDENTE");
   audSvc.getEquipeDoGestor = async () => [];
@@ -136,25 +136,25 @@ const origem = { ipReal: "1.1.1.1", ipGateway: null, userAgent: "t" };
     true
   );
   ok(
-    "Gerente de RH aceita no lugar do chefe",
+    "Chefe de RH aceita no lugar do chefe",
     sol.status === "AGUARDANDO_RH" && sol.metadados.aceite.por === "GERENTE_RH"
   );
   e = await erro(
     audSvc.gestorResolverSolicitacao("s1", "APROVAR", "ok", "sub-chefe", false, undefined, false)
   );
-  ok("depois do Gerente, o chefe não decide de novo", !!e);
+  ok("depois do Chefe, o chefe não decide de novo", !!e);
 
   sol = novaSol("PENDENTE");
   e = await erro(
     audSvc.gestorResolverSolicitacao("s1", "APROVAR", "ok", "sub-qualquer", false, undefined, false)
   );
-  ok("quem não é chefe nem Gerente de RH é barrado", !!e && e.startsWith("ForbiddenException"));
+  ok("quem não é chefe nem Chefe de RH é barrado", !!e && e.startsWith("ForbiddenException"));
   sol = novaSol("PENDENTE", { origem: "FUNCIONARIO" });
   e = await erro(
     audSvc.gestorResolverSolicitacao("s1", "APROVAR", "ok", "sub-gerente", false, undefined, true)
   );
   ok(
-    "pedido do funcionário: Gerente de RH não substitui o chefe (fluxo inalterado)",
+    "pedido do funcionário: Chefe de RH não substitui o chefe (fluxo inalterado)",
     !!e && e.startsWith("ForbiddenException")
   );
 

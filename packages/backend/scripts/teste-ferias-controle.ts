@@ -94,6 +94,46 @@ r = calc("2025-01-21", [
 ]);
 ok("adiantamento do 13º true", r.adiantamento13 === true);
 ok(
+  "registro antigo fora da janela: período do 13º desconhecido",
+  r.ciclos[0].adiantamento13Periodos[0].situacao === "A_DEFINIR"
+);
+r = calc("2025-01-21", [
+  sol(
+    "APROVADA",
+    [
+      ["2027-03-29", "2027-04-02"],
+      ["2027-09-08", "2027-09-21"]
+    ],
+    {
+      cicloNumero: 1,
+      adiantamento13: true,
+      adiantamento13Periodo: { inicio: "2027-03-29", fim: "2027-04-02" }
+    }
+  )
+]);
+ok(
+  "13º com período marcado aparece no ciclo e na linha",
+  r.ciclos[0].adiantamento13Periodos.map((p) => p.situacao).join() === "SIM,NAO" &&
+    r.adiantamento13Periodos.length === 2
+);
+r = calc("2025-01-21", [
+  sol(
+    "APROVADA",
+    [
+      ["2027-03-29", "2027-04-02"],
+      ["2027-09-08", "2027-09-21"]
+    ],
+    {
+      cicloNumero: 1,
+      adiantamento13: true
+    }
+  )
+]);
+ok(
+  "registro antigo (13º só geral): Sim no único período que cabe na janela",
+  r.ciclos[0].adiantamento13Periodos.map((p) => p.situacao).join() === "SIM,NAO"
+);
+ok(
   "13º não informado = null",
   calc("2025-01-21", [sol("APROVADA", [["2026-12-01", "2026-12-30"]], { cicloNumero: 1 })])
     .adiantamento13 === null

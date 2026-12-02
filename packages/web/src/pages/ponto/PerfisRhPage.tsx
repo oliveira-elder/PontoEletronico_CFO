@@ -210,7 +210,7 @@ export function PerfisRhPage() {
           <ArrowLeftIcon size={13} /> Gestão de Funcionários
         </Link>
         <p className="eyebrow" style={{ marginBottom: 6 }}>
-          Administração · Gerente de RH
+          Administração · Chefe de RH
         </p>
         <h1
           style={{
@@ -241,7 +241,7 @@ export function PerfisRhPage() {
         }}
       >
         <strong>Atenção:</strong> funcionários do RH sem perfil configurado não têm acesso a estas
-        páginas. O Gerente de RH e o super administrador sempre têm acesso total.
+        páginas. O Chefe de RH e o super administrador sempre têm acesso total.
       </p>
 
       {erro && <p style={{ color: "var(--red)", fontSize: 13 }}>{erro}</p>}

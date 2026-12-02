@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Put, Query, Request, UseGuards } from "@nestjs/common";
 import { AuthGuard } from "@nestjs/passport";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
@@ -8,7 +8,7 @@ import { FeriasControleService } from "./ferias-controle.service";
 
 const RH = ["RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN"] as const;
 
-/** Aba global de férias da Auditoria (só leitura). */
+/** Aba global de férias da Auditoria (consulta e campos de planejamento). */
 @Controller("ponto")
 @UseGuards(AuthGuard("jwt"), RolesGuard, PermissaoRhGuard)
 export class FeriasControleController {
@@ -25,5 +25,16 @@ export class FeriasControleController {
     @Query("status") status?: string
   ) {
     return this.service.painel({ busca, gerenciaId, categoria, gravidade, status });
+  }
+
+  @RecursoRh("ferias.controle")
+  @Put("ferias-controle/programacao/:solicitacaoId/prazo-pagamento")
+  @Roles(...RH)
+  definirPrazoPagamento(
+    @Param("solicitacaoId") solicitacaoId: string,
+    @Body() body: { prazo?: string | null },
+    @Request() req: { user: { sub: string } }
+  ) {
+    return this.service.definirPrazoPagamento(solicitacaoId, body?.prazo || null, req.user.sub);
   }
 }

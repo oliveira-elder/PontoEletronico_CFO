@@ -48,6 +48,13 @@ function diaSemana(iso: string): number {
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
 
+/** Férias não podem começar às quintas-feiras (regra fixa do sistema). */
+export function inicioEmQuinta(inicio: string): boolean {
+  return diaSemana(inicio) === 4;
+}
+
+const MSG_QUINTA = "férias não podem começar às quintas-feiras.";
+
 /**
  * Vedação (CLT art. 134, §3º): a férias não pode começar em dia sem expediente nem nos
  * `dias` dias que antecedem feriado ou dia de repouso (dia não útil da jornada).
@@ -58,6 +65,7 @@ export function motivoVedacaoInicio(
   dias: number,
   cal: CalendarioFerias
 ): string | null {
+  if (inicioEmQuinta(inicio)) return `${fmtBr(inicio)} é quinta-feira: ${MSG_QUINTA}`;
   if (dias <= 0) return null;
   const feriados = new Set(cal.feriados);
   const descanso = (iso: string) => feriados.has(iso) || cal.diasUteis[diaSemana(iso)] === false;
@@ -141,7 +149,9 @@ export function validarPeriodosFerias(opts: {
     const vedado = opts.ignorarVedacao
       ? null
       : motivoVedacaoInicio(p.inicio, regras.vedacaoPreFeriadoDias, calendario);
-    if (vedado) {
+    if (vedado && inicioEmQuinta(p.inicio)) {
+      erros.push(`Período ${n}: ${vedado}`);
+    } else if (vedado) {
       erros.push(
         `Período ${n}: férias não podem começar em dia sem expediente nem nos ${regras.vedacaoPreFeriadoDias} dias que antecedem feriado ou repouso semanal — ${vedado}`
       );
@@ -222,7 +232,9 @@ export function validarPeriodosEstagiario(opts: {
     const vedado = opts.ignorarVedacao
       ? null
       : motivoVedacaoInicio(p.inicio, regras.vedacaoPreFeriadoDias, calendario);
-    if (vedado) {
+    if (vedado && inicioEmQuinta(p.inicio)) {
+      erros.push(`Período ${n}: ${vedado}`);
+    } else if (vedado) {
       erros.push(
         `Período ${n}: o recesso não pode começar em dia sem expediente nem nos ${regras.vedacaoPreFeriadoDias} dias que antecedem feriado ou repouso semanal — ${vedado}`
       );

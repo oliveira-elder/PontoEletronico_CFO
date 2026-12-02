@@ -136,7 +136,7 @@ export function DocumentacaoImpressao({
             <br />
             <b>Local de desenvolvimento:</b> {autoria.local}
             <br />
-            <b>Gerente responsável:</b> {autoria.gerenteResponsavel}
+            <b>Chefe responsável:</b> {autoria.gerenteResponsavel}
             <br />
             <b>Solicitação de desenvolvimento:</b> {autoria.solicitacao}
           </p>

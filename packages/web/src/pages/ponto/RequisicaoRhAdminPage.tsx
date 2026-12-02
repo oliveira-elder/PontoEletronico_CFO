@@ -1,3 +1,8 @@
+import {
+  ACEITOS_REQUISICAO,
+  ROTULO_FORMATOS,
+  erroArquivoRequisicao
+} from "../../utils/arquivoRequisicao";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   PlusIcon,
@@ -232,6 +237,12 @@ function NovaReqModal({
   function handleIndArquivo(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file || !activeUploadId) return;
+    const recusa = erroArquivoRequisicao(file);
+    setErro(recusa ?? "");
+    if (recusa) {
+      e.target.value = "";
+      return;
+    }
     const nome = file.name;
     const reader = new FileReader();
     reader.onload = () => {
@@ -258,6 +269,12 @@ function NovaReqModal({
   function handleArquivo(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    const recusa = erroArquivoRequisicao(file);
+    setErro(recusa ?? "");
+    if (recusa) {
+      e.target.value = "";
+      return;
+    }
     setArquivoNome(file.name);
     const reader = new FileReader();
     reader.onload = () => setArquivoBase64(reader.result as string);
@@ -292,6 +309,7 @@ function NovaReqModal({
           titulo: titulo.trim(),
           descricao: descricao.trim() || undefined,
           arquivoBase64: arquivoBase64 || undefined,
+          arquivoNome: arquivoBase64 ? arquivoNome : undefined,
           prazo: prazo || undefined,
           destinatarios: {
             modo: abaDestinatarios,
@@ -299,7 +317,8 @@ function NovaReqModal({
               abaDestinatarios === "individual"
                 ? funcsComDocs.map((f) => ({
                     funcionarioId: f.funcionarioId,
-                    arquivoBase64: f.arquivoBase64
+                    arquivoBase64: f.arquivoBase64,
+                    arquivoNome: f.arquivoNome
                   }))
                 : undefined,
             gerenciaId: abaDestinatarios === "gerencia" ? selectedGerencia : undefined,
@@ -494,20 +513,20 @@ function NovaReqModal({
             >
               Documento global{" "}
               <span style={{ fontWeight: 400, color: "var(--ink-400)" }}>
-                (enviado a todos — PDF ou imagem)
+                (enviado a todos — {ROTULO_FORMATOS})
               </span>
             </label>
             <input
               ref={fileRef}
               type="file"
-              accept=".pdf,.jpg,.jpeg,.png"
+              accept={ACEITOS_REQUISICAO}
               onChange={handleArquivo}
               style={{ display: "none" }}
             />
             <input
               ref={indFileRef}
               type="file"
-              accept=".pdf,.jpg,.jpeg,.png"
+              accept={ACEITOS_REQUISICAO}
               onChange={handleIndArquivo}
               style={{ display: "none" }}
             />

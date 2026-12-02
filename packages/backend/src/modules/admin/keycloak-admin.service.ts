@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import axios, { type AxiosRequestConfig } from "axios";
 import * as https from "https";
@@ -28,6 +28,7 @@ export interface KcUserDetalhe extends KcUser {
 
 @Injectable()
 export class KeycloakAdminService {
+  private readonly logger = new Logger(KeycloakAdminService.name);
   readonly baseUrl: string;
   readonly realm: string;
   private readonly svcClientId: string;
@@ -50,6 +51,13 @@ export class KeycloakAdminService {
   /** Token de serviço em cache (evita um login a cada consulta) e o realm em que ele funcionou. */
   private tokenServico: { token: string; expira: number; realm: string } | null = null;
 
+  /* Credencial recusada: não insiste. Cada nova tentativa com senha errada conta como falha de login
+     no SSO/AD e bloqueia a conta (ocorre quando a senha muda no AD e o .env fica com a antiga). */
+  private static readonly PAUSA_CREDENCIAL_RECUSADA_MS = 12 * 60 * 60 * 1000;
+  private credencialRecusadaAte = 0;
+  /** Login de serviço em andamento: chamadas simultâneas aproveitam a mesma tentativa. */
+  private loginEmAndamento: Promise<string | null> | null = null;
+
   /* Obtém token de admin com a credencial de serviço (KEYCLOAK_ADMIN_USER/PASSWORD): tenta o realm
      master e, se a conta não existir lá, o realm do sistema (KEYCLOAK_ISSUER). Sem credencial ou se
      nenhuma funcionar, usa o token do usuário logado como alternativa. */
@@ -58,7 +66,16 @@ export class KeycloakAdminService {
     if (this.tokenServico && this.tokenServico.expira > Date.now() + 15_000) {
       return this.tokenServico.token;
     }
+    if (this.credencialRecusadaAte > Date.now()) return userToken;
+    this.loginEmAndamento ??= this.autenticarServico().finally(() => {
+      this.loginEmAndamento = null;
+    });
+    return (await this.loginEmAndamento) ?? userToken;
+  }
+
+  private async autenticarServico(): Promise<string | null> {
     const ordem = [...new Set([this.tokenServico?.realm ?? "master", "master", this.realm])];
+    let recusada = false;
     for (const realm of ordem) {
       try {
         const res = await axios.post<{ access_token: string; expires_in?: number }>(
@@ -81,12 +98,21 @@ export class KeycloakAdminService {
           realm
         };
         return res.data.access_token;
-      } catch {
-        /* tenta o próximo realm */
+      } catch (e) {
+        /* 400/401 = o SSO respondeu e recusou; falha de rede não pausa. Tenta o próximo realm. */
+        const status = (e as { response?: { status?: number } }).response?.status;
+        if (status === 400 || status === 401) recusada = true;
       }
     }
     this.tokenServico = null;
-    return userToken;
+    if (recusada) {
+      this.credencialRecusadaAte = Date.now() + KeycloakAdminService.PAUSA_CREDENCIAL_RECUSADA_MS;
+      this.logger.error(
+        "O SSO recusou a credencial de serviço (KEYCLOAK_ADMIN_USER/PASSWORD). Novas tentativas " +
+          "suspensas por 12h para não bloquear a conta. Corrija o .env e reinicie o backend."
+      );
+    }
+    return null;
   }
 
   private async adminGet<T>(path: string, token: string): Promise<T | null> {

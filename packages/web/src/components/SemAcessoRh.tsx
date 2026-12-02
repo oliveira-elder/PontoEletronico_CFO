@@ -19,7 +19,7 @@ export function SemAcessoRh({ pagina }: { pagina: string }) {
           Sem acesso a esta página
         </p>
         <p style={{ fontSize: 13, color: "var(--ink-500)", lineHeight: 1.6, margin: 0 }}>
-          O seu perfil do RH não libera nenhuma aba de <strong>{pagina}</strong>. Fale com o Gerente
+          O seu perfil do RH não libera nenhuma aba de <strong>{pagina}</strong>. Fale com o Chefe
           de RH para ajustar o seu perfil.
         </p>
       </div>

@@ -13,6 +13,7 @@ import { AuditLogWriterService } from "../common/audit-log-writer.service";
    infinito de "sucesso" que já aconteceu em produção. */
 const SKIP_PATHS = new Set([
   "/api/ponto/status",
+  "/api/notificacao/contagem",
   "/api/ponto/config/sistema",
   "/api/ponto/config/branding",
   "/api/logs/stream",

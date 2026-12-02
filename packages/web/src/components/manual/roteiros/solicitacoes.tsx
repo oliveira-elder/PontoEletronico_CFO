@@ -345,7 +345,7 @@ export const pedirAbono: Roteiro = {
           }
         />
       </Shell>
-      {e.modal && !e.sucesso && (
+      {!!e.modal && !e.sucesso && (
         <Janela
           titulo={e.tipo === "ABONO" ? "📆 Abono" : "Nova Solicitação"}
           voltar={e.tipo === "ABONO"}
@@ -353,7 +353,7 @@ export const pedirAbono: Roteiro = {
           {e.tipo === "ABONO" ? <FormAbono e={e} /> : <Seletor />}
         </Janela>
       )}
-      {e.sucesso && (
+      {!!e.sucesso && (
         <SucessoJanela titulo="Solicitação enviada!" texto="Aguardando análise do chefe." />
       )}
     </>
@@ -536,7 +536,7 @@ export const enviarAtestado: Roteiro = {
           }
         />
       </Shell>
-      {e.modal && !e.sucesso && (
+      {!!e.modal && !e.sucesso && (
         <Janela
           titulo={e.tipo === "ATESTADO" ? "🏥 Atestado Médico" : "Nova Solicitação"}
           voltar={e.tipo === "ATESTADO"}
@@ -544,7 +544,7 @@ export const enviarAtestado: Roteiro = {
           {e.tipo === "ATESTADO" ? <FormAtestado e={e} /> : <Seletor />}
         </Janela>
       )}
-      {e.sucesso && (
+      {!!e.sucesso && (
         <SucessoJanela titulo="Solicitação enviada!" texto="Aguardando análise do chefe." />
       )}
     </>

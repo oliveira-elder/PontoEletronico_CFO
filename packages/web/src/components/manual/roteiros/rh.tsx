@@ -325,7 +325,7 @@ export const liberarBanco: Roteiro = {
       <Shell ativo="auditoria" e={e} perfil="rh" usuario="Ana Costa">
         <PaginaDetalhe e={e} />
       </Shell>
-      {e.modal && <ModalLiberar e={e} />}
+      {!!e.modal && <ModalLiberar e={e} />}
     </>
   ),
   passos: [
@@ -509,7 +509,7 @@ export const gerarAfd: Roteiro = {
       <Shell ativo="auditoria" e={e} perfil="rh" usuario="Ana Costa">
         <PaginaAuditoriaFiscal />
       </Shell>
-      {e.modal && <ModalFiscal e={e} />}
+      {!!e.modal && <ModalFiscal e={e} />}
     </>
   ),
   passos: [

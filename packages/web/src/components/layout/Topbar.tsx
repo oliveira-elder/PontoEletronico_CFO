@@ -1,3 +1,4 @@
+import { aoNotificacoesMudarem } from "../../utils/notificacoesEvento";
 import React, { useRef, useState, useEffect, useCallback } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { MapPinIcon, MailIcon, PhoneIcon, BellIcon, ShieldCheckIcon, BookOpenIcon } from "../icons";
@@ -334,8 +335,25 @@ function SinoBell() {
 
   useEffect(() => {
     void buscarContagem();
-    const id = setInterval(() => void buscarContagem(), 30_000);
-    return () => clearInterval(id);
+    /* Quase em tempo real: consulta a cada 10 s (só a contagem) e ao voltar para a aba ou a janela;
+       lerem notificações (nesta ou em outra aba) atualiza na hora. */
+    const id = setInterval(() => {
+      if (!document.hidden) void buscarContagem();
+    }, 10_000);
+    const aoVoltar = () => {
+      if (!document.hidden) void buscarContagem();
+    };
+    document.addEventListener("visibilitychange", aoVoltar);
+    window.addEventListener("focus", aoVoltar);
+    window.addEventListener("online", aoVoltar);
+    const parar = aoNotificacoesMudarem(() => void buscarContagem());
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", aoVoltar);
+      window.removeEventListener("focus", aoVoltar);
+      window.removeEventListener("online", aoVoltar);
+      parar();
+    };
   }, [buscarContagem]);
 
   // Fecha ao clicar fora

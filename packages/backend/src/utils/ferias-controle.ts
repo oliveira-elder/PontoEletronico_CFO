@@ -6,8 +6,15 @@
  * Base legal: período aquisitivo de 12 meses (CLT 130) + concessivo de 12 meses (134); férias fora do concessivo são
  * pagas em dobro (137); venda até 1/3 (143); fracionamento em até 3 períodos, um ≥ 14 dias e os demais ≥ 5 (134 §1º).
  */
+import { periodosDeFerias } from "./ferias-documentos";
+import { situacoesAdiantamento13, type PeriodoComAd13 } from "./ferias-adiantamento13";
 import { diasCorridos, separarGozoPorData } from "./ferias-regras";
-import { prazoDocumento, prazoVencido, situacaoDocumento } from "./ferias-documentos";
+import {
+  dispensaDoPeriodo,
+  prazoDocumento,
+  prazoVencido,
+  situacaoDocumento
+} from "./ferias-documentos";
 import { dataCivilPeriodo } from "./horario-brasilia";
 
 export type GravidadeFerias =
@@ -74,6 +81,8 @@ export interface CicloControle {
   diasParaVencer: number | null;
   emAnalise: boolean;
   adiantamento13: boolean | null;
+  /** Situação do adiantamento do 13º em cada período das férias do ciclo. */
+  adiantamento13Periodos: PeriodoComAd13[];
   gravidade: GravidadeFerias;
 }
 
@@ -87,6 +96,7 @@ export interface ItemControle {
   diasEmDobro: number;
   abono: boolean;
   adiantamento13: boolean | null;
+  adiantamento13Periodos: PeriodoComAd13[];
   status: StatusFerias;
   gravidade: GravidadeFerias;
   proximoVencimento: string | null;
@@ -160,6 +170,7 @@ export function calcularControleFerias(
     diasEmDobro: 0,
     abono: false,
     adiantamento13: null as boolean | null,
+    adiantamento13Periodos: [] as PeriodoComAd13[],
     proximoVencimento: null as string | null,
     emGozoHoje: false,
     fracionamentoIrregular: false,
@@ -204,6 +215,7 @@ export function calcularControleFerias(
       diasParaVencer: null,
       emAnalise: false,
       adiantamento13: null,
+      adiantamento13Periodos: [],
       gravidade: "EM_DIA"
     });
     if (n > 80) break;
@@ -254,6 +266,8 @@ export function calcularControleFerias(
       if (!estagiario && fracionamentoIrregular(periodos)) fracionamento = true;
     }
     const ad = typeof m.adiantamento13 === "boolean" ? m.adiantamento13 : null;
+    /* Os períodos ficam no 1º ciclo que a solicitação ocupa, sem repetir nos que recebem o excedente. */
+    let adPeriodos = situacoesAdiantamento13(m, periodosDeFerias(m));
 
     /* Distribui por ciclo: o explícito primeiro; o excedente (ou sem ciclo) vai FIFO pelos ciclos vencidos. */
     let gRest = gozados;
@@ -278,6 +292,8 @@ export function calcularControleFerias(
       aRest -= a;
       if (analise) c.emAnalise = true;
       if (ad !== null) c.adiantamento13 = c.adiantamento13 === true ? true : ad;
+      c.adiantamento13Periodos.push(...adPeriodos);
+      adPeriodos = [];
     }
     /* Sem ciclo vencido com espaço (ex.: 1º ano): usa o ciclo em curso. */
     if (gRest + aRest + vRest > 0) {
@@ -286,6 +302,8 @@ export function calcularControleFerias(
         aplicar(c, gRest, aRest, vRest);
         if (analise) c.emAnalise = true;
         if (ad !== null) c.adiantamento13 = c.adiantamento13 === true ? true : ad;
+        c.adiantamento13Periodos.push(...adPeriodos);
+        adPeriodos = [];
       }
     }
   }
@@ -365,6 +383,7 @@ export function calcularControleFerias(
     diasEmDobro: avaliados.reduce((a, c) => a + c.diasEmDobro, 0),
     abono,
     adiantamento13: adiantamentos.length ? adiantamentos.some((v) => v === true) : null,
+    adiantamento13Periodos: ciclos.flatMap((c) => c.adiantamento13Periodos),
     status,
     gravidade,
     proximoVencimento: venc ?? null,
@@ -414,15 +433,18 @@ function resumoDocumentos(
         if (prazoVencido(prazo, hojeISO)) vencidos++;
       }
     };
-    conta(
-      Array.isArray(meta.documentosFerias) ? (meta.documentosFerias as never[]) : [],
-      periodos[0]
-    );
+    if (!dispensaDoPeriodo(meta, 1)) {
+      conta(
+        Array.isArray(meta.documentosFerias) ? (meta.documentosFerias as never[]) : [],
+        periodos[0]
+      );
+    }
     const rodadas = meta.rodadasFerias;
     if (rodadas && typeof rodadas === "object" && !Array.isArray(rodadas)) {
-      for (const r of Object.values(
+      for (const [ordem, r] of Object.entries(
         rodadas as Record<string, { inicio: string; fim: string; documentos?: never[] }>
       )) {
+        if (dispensaDoPeriodo(meta, Number(ordem))) continue;
         conta(r.documentos ?? [], { inicio: r.inicio, fim: r.fim });
       }
     }

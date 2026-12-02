@@ -75,11 +75,11 @@ export function PainelRodadasFeriasRh({ onMensagem }: { onMensagem: (msg: string
       }}
     >
       <p style={{ margin: 0, fontSize: 14, fontWeight: 700, color: "#2f7d4f" }}>
-        🌴 Rodadas de férias — Aviso e Recibo do 2º/3º período ({linhas.length})
+        🌴 Férias — Aviso e Recibo por período ({linhas.length})
       </p>
       <p style={{ margin: "2px 0 10px", fontSize: 12, color: "var(--ink-500)" }}>
-        Férias divididas: cada período futuro tem Aviso (assinar até o 1º dia do período) e Recibo
-        (até o fim do mês do término), enviados separadamente.
+        Cada período tem o seu Aviso (assinar até o 1º dia do período) e Recibo (até o fim do mês do
+        término), enviados separadamente.
       </p>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {linhas.map((l) => (
@@ -101,8 +101,8 @@ export function PainelRodadasFeriasRh({ onMensagem }: { onMensagem: (msg: string
               <strong style={{ fontSize: 13 }}>{l.funcionarioNome}</strong>
               <span style={{ fontSize: 12, color: "var(--ink-500)" }}>
                 {" "}
-                · {l.ordem}º período: {fmt(l.inicio)} a {fmt(l.fim)} · começa em {l.diasParaInicio}{" "}
-                dia(s)
+                · {l.ordem}º período: {fmt(l.inicio)} a {fmt(l.fim)} ·{" "}
+                {l.diasParaInicio >= 0 ? `começa em ${l.diasParaInicio} dia(s)` : "em andamento"}
               </span>
               <div style={{ fontSize: 11.5, color: SITUACAO[l.situacao].cor, fontWeight: 600 }}>
                 {SITUACAO[l.situacao].texto}
@@ -167,7 +167,7 @@ export function PainelRodadasFeriasRh({ onMensagem }: { onMensagem: (msg: string
         <ProrrogarPrazoFeriasModal
           rotulo={`${prorrogar.tipo === "AVISO" ? "Aviso" : "Recibo"} do ${prorrogar.linha.ordem}º período`}
           url={`/auditoria/rh/solicitacoes/${prorrogar.linha.solicitacaoId}/ferias/documentos/${prorrogar.tipo}/prazo`}
-          ordem={prorrogar.linha.ordem}
+          ordem={prorrogar.linha.ordem > 1 ? prorrogar.linha.ordem : undefined}
           prazoAtual={prorrogar.prazoAtual}
           onClose={() => setProrrogar(null)}
           onSalvo={() => {
@@ -182,7 +182,11 @@ export function PainelRodadasFeriasRh({ onMensagem }: { onMensagem: (msg: string
       {envio && (
         <EnviarDocumentoFeriasModal
           tipo={envio.tipo}
-          url={`/auditoria/rh/solicitacoes/${envio.linha.solicitacaoId}/ferias/rodadas/${envio.linha.ordem}/documentos/${envio.tipo}`}
+          url={
+            envio.linha.ordem === 1
+              ? `/auditoria/rh/solicitacoes/${envio.linha.solicitacaoId}/ferias/documentos/${envio.tipo}`
+              : `/auditoria/rh/solicitacoes/${envio.linha.solicitacaoId}/ferias/rodadas/${envio.linha.ordem}/documentos/${envio.tipo}`
+          }
           onClose={() => setEnvio(null)}
           onEnviado={() => {
             onMensagem(

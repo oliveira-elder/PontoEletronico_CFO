@@ -770,3 +770,41 @@ select.input {
   text-overflow: ellipsis;
   max-width: 100%;
 }
+
+/* Célula-link das listas (ex.: Status, Inconsistências e Solicitações pendentes da Auditoria). */
+.link-celula {
+  border-radius: 8px;
+}
+.link-celula p {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.link-celula:hover p {
+  text-decoration-style: solid;
+  color: var(--burgundy-600);
+}
+.link-celula:hover > span {
+  filter: brightness(0.92);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.link-celula:focus-visible {
+  outline: 2px solid var(--burgundy-600);
+  outline-offset: 3px;
+}
+
+/* Controle de férias por ciclo: cabe na largura do cartão, sem rolagem horizontal. */
+.table-cfo-ciclos {
+  table-layout: fixed;
+}
+.table-cfo-ciclos th,
+.table-cfo-ciclos td {
+  padding: 9px 7px;
+  white-space: normal;
+  overflow-wrap: break-word;
+  vertical-align: top;
+}
+.table-cfo-ciclos th {
+  letter-spacing: 0.03em;
+  font-size: 10.5px;
+}

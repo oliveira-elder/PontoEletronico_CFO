@@ -445,7 +445,7 @@ export const aprovarSolicitacao: Roteiro = {
       acao: "mover",
       alvo: "menu-aprovacoes",
       set: { menuAberto: true },
-      legenda: "Chefes e gerentes veem “Aprovações” no menu. Passe o mouse no menu e clique nele."
+      legenda: "Chefes veem “Aprovações” no menu. Passe o mouse no menu e clique nele."
     },
     {
       acao: "clicar",

@@ -5,7 +5,8 @@
   "scripts": {
     "build": "node scripts/copiar-ocr.mjs && vite build",
     "dev": "node scripts/copiar-ocr.mjs && vite",
-    "lint": "eslint src --ext .ts,.tsx",
+    "lint": "eslint src --ext .ts,.tsx && node scripts/verificar-render-vazado.cjs",
+    "lint:render": "node scripts/verificar-render-vazado.cjs",
     "test": "echo \"Configurar Vitest\"",
     "preview": "vite preview --port 11010"
   },

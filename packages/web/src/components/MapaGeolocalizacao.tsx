@@ -345,7 +345,7 @@ export function MapaGeolocalizacao({ cfg, ativo, onStatusChange }: MapaGeolocali
             />
             <span style={{ fontSize: 9, color: "var(--ink-500)" }}>Sede</span>
           </div>
-          {(cfg.modoHomeOffice || cfg.modoHibridoLocal) && cfg.enderecoResidencial?.lat && (
+          {(cfg.modoHomeOffice || cfg.modoHibridoLocal) && cfg.enderecoResidencial?.lat != null && (
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
               <span
                 style={{

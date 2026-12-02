@@ -1,3 +1,4 @@
+import { avisarNotificacoesMudaram } from "../../utils/notificacoesEvento";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../../hooks/useApi";
@@ -183,6 +184,8 @@ export function NotificacoesPage() {
       await api.patch(`/notificacao/${id}/lida`);
     } catch {
       setNotifs((prev) => prev.map((n) => (n.id === id ? { ...n, lida: false } : n)));
+    } finally {
+      avisarNotificacoesMudaram();
     }
   }
 
@@ -195,6 +198,7 @@ export function NotificacoesPage() {
       void carregar();
     } finally {
       setMarcandoTodas(false);
+      avisarNotificacoesMudaram();
     }
   }
 

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../hooks/useApi";
 import { hojeBrasiliaISO, dataCivilPeriodo } from "../../utils/horario-brasilia";
+import { CampoAdiantamento13 } from "./CampoAdiantamento13";
+import { motivoSemAdiantamento13, periodoPodeAdiantar13 } from "../../utils/feriasAdiantamento13";
 import {
   diasCorridos,
   motivoVedacaoInicio,
@@ -50,6 +52,8 @@ const CFG_PADRAO: ConfigFerias = {
 interface LinhaPeriodo {
   inicio: string;
   fim: string;
+  /** Adiantamento da 1ª parcela do 13º neste período. */
+  adiantamento13?: boolean;
 }
 
 const fmtBr = (iso: string) => (iso ? iso.split("-").reverse().join("/") : "—");
@@ -72,6 +76,7 @@ export function FormFeriasRh({
   ciclos,
   isEstagiario = false,
   alterar,
+  consolidar = false,
   onConcluido,
   onCancelar
 }: {
@@ -81,6 +86,8 @@ export function FormFeriasRh({
   isEstagiario?: boolean;
   /** Presente = alterar estas férias; ausente = agendar novo ciclo. */
   alterar?: FeriasParaAlterar | null;
+  /** Registra férias já formalizadas e aprovadas por outros meios: nasce aprovada, sem fluxo. */
+  consolidar?: boolean;
   onConcluido: (mensagem: string) => void;
   onCancelar: () => void;
 }) {
@@ -103,15 +110,30 @@ export function FormFeriasRh({
   const [cicloNumero, setCicloNumero] = useState<number | null>(
     alterar ? null : (ciclosAgendaveis[0]?.numero ?? null)
   );
+  /* Registro antigo ("Sim" geral): já vem marcado o único período que cabe na janela. */
+  const elegiveisOrig = periodosOrig.filter((p) => periodoPodeAdiantar13(p.inicio, p.fim));
+  const marcadoOrig =
+    (metaOrig?.adiantamento13Periodo as { inicio?: string; fim?: string } | undefined) ??
+    (metaOrig?.adiantamento13 === true && elegiveisOrig.length === 1
+      ? elegiveisOrig[0]
+      : undefined);
   const [linhas, setLinhas] = useState<LinhaPeriodo[]>(
-    periodosOrig.length ? periodosOrig : [{ inicio: "", fim: "" }]
+    periodosOrig.length
+      ? periodosOrig.map((p) => ({
+          ...p,
+          adiantamento13:
+            !!marcadoOrig && p.inicio === marcadoOrig.inicio && p.fim === marcadoOrig.fim
+        }))
+      : [{ inicio: "", fim: "" }]
   );
   const [diasVendidos, setDiasVendidos] = useState<number>(Number(metaOrig?.diasVendidos ?? 0));
-  const [adiantamento13, setAdiantamento13] = useState<"" | "sim" | "nao">(
-    metaOrig?.adiantamento13 === true ? "sim" : metaOrig?.adiantamento13 === false ? "nao" : ""
+  /* Período do adiantamento do 13º: o marcado (e ainda válido) entre as linhas. */
+  const periodoAd13 = linhas.find(
+    (l) => l.adiantamento13 && l.inicio && l.fim && periodoPodeAdiantar13(l.inicio, l.fim)
   );
   const [justificativa, setJustificativa] = useState("");
   const [ignorarVedacao, setIgnorarVedacao] = useState(false);
+  const [obsDocumentos, setObsDocumentos] = useState("");
   const [cfg, setCfg] = useState<ConfigFerias>(CFG_PADRAO);
   const [calendario, setCalendario] = useState<CalendarioFerias | null>(null);
   const [confirmando, setConfirmando] = useState(false);
@@ -202,7 +224,16 @@ export function FormFeriasRh({
       (l) => l.inicio && motivoVedacaoInicio(l.inicio, cfg.feriasVedacaoPreFeriadoDias, calendario)
     );
   const justificativaOk = justificativa.trim().length >= 10;
-  const podeRevisar = erros.length === 0 && justificativaOk;
+  /* Períodos já iniciados/passados: sem Aviso/Recibo; a observação é obrigatória (o backend confere). */
+  const hojeForm = hojeBrasiliaISO();
+  const periodosPassados = [...linhas]
+    .filter((l) => l.inicio && l.fim)
+    .sort((a, b) => (a.inicio < b.inicio ? -1 : 1))
+    .map((l, i) => ({ ...l, ordem: i + 1 }))
+    .filter((l) => l.inicio <= hojeForm);
+  const obsDocumentosOk =
+    !!alterar || periodosPassados.length === 0 || obsDocumentos.trim().length >= 10;
+  const podeRevisar = erros.length === 0 && justificativaOk && obsDocumentosOk;
 
   async function gravar() {
     setEnviando(true);
@@ -211,9 +242,14 @@ export function FormFeriasRh({
       cicloNumero: cicloNumero ?? undefined,
       periodos,
       diasVendidos: venda,
-      ...(adiantamento13 && !isEstagiario ? { adiantamento13: adiantamento13 === "sim" } : {}),
+      ...(periodoAd13 && !isEstagiario
+        ? { adiantamento13Periodo: { inicio: periodoAd13.inicio, fim: periodoAd13.fim } }
+        : isEstagiario
+          ? {}
+          : { adiantamento13: false }),
       justificativa: justificativa.trim(),
-      ignorarVedacao: ignorarVedacao && temVedacao
+      ignorarVedacao: ignorarVedacao && temVedacao,
+      ...(periodosPassados.length ? { observacaoDocumentos: obsDocumentos.trim() } : {})
     };
     try {
       if (alterar) {
@@ -223,6 +259,15 @@ export function FormFeriasRh({
           token
         );
         onConcluido(mensagemConcluido("Reprogramação registrada", r?.status));
+      } else if (consolidar) {
+        await api.post(
+          `/auditoria/rh/funcionarios/${funcionarioId}/ferias/consolidar`,
+          body,
+          token
+        );
+        onConcluido(
+          "Férias consolidadas: já constam como aprovadas e os afastamentos foram criados. O funcionário foi avisado."
+        );
       } else {
         const r = await api.post<{ status?: string }>(
           `/auditoria/rh/funcionarios/${funcionarioId}/ferias`,
@@ -280,7 +325,12 @@ export function FormFeriasRh({
     >
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
         <strong style={{ fontSize: 14, color: "var(--burgundy-600)" }}>
-          🏢 {alterar ? "Alterar férias pelo RH" : "Agendar férias pelo RH"}
+          🏢{" "}
+          {alterar
+            ? "Alterar férias pelo RH"
+            : consolidar
+              ? "Consolidar férias já aprovadas"
+              : "Agendar férias pelo RH"}
         </strong>
         <button type="button" style={btnMini} onClick={onCancelar} disabled={enviando}>
           Fechar
@@ -299,12 +349,21 @@ export function FormFeriasRh({
         }}
       >
         <ul style={{ margin: 0, paddingLeft: 18 }}>
-          <li>
-            Segue o <strong>mesmo fluxo do pedido do funcionário</strong>: primeiro o{" "}
-            <strong>chefe imediato aprova</strong>; depois, em{" "}
-            <strong>Aprovações (etapa RH)</strong>, o RH anexa o Aviso e o Recibo de Férias; o
-            funcionário assina pelo sistema e então o RH aprova.
-          </li>
+          {consolidar ? (
+            <li>
+              Para férias <strong>já formalizadas e aprovadas por outros meios</strong> (sistema
+              legado, papel etc.): ficam <strong>aprovadas na hora</strong>, sem aprovação do chefe.
+              Períodos já iniciados ou passados não exigem documentos (informe nas observações);
+              <strong> períodos futuros exigem Aviso e Recibo</strong> no sistema.
+            </li>
+          ) : (
+            <li>
+              Segue o <strong>mesmo fluxo do pedido do funcionário</strong>: primeiro o{" "}
+              <strong>chefe imediato aprova</strong>; depois, em{" "}
+              <strong>Aprovações (etapa RH)</strong>, o RH anexa o Aviso e o Recibo de Férias; o
+              funcionário assina pelo sistema e então o RH aprova.
+            </li>
+          )}
           <li>
             Valem as regras do ACT (fracionamento, venda e saldo do ciclo),{" "}
             <strong>sem antecedência</strong>: pode ser qualquer data, inclusive passada.
@@ -315,9 +374,18 @@ export function FormFeriasRh({
               : "Se houver pedido do funcionário em análise neste ciclo, ele será substituído."}
           </li>
           <li>
-            A <strong>justificativa é obrigatória</strong> e o{" "}
-            <strong>funcionário e o chefe</strong> são avisados na hora (o chefe recebe o pedido de
-            aprovação).
+            {consolidar ? (
+              <>
+                A <strong>justificativa é obrigatória</strong> (informe a origem da aprovação) e
+                fica no histórico; o <strong>funcionário e o chefe</strong> são avisados.
+              </>
+            ) : (
+              <>
+                A <strong>justificativa é obrigatória</strong> e o{" "}
+                <strong>funcionário e o chefe</strong> são avisados na hora (o chefe recebe o pedido
+                de aprovação).
+              </>
+            )}
           </li>
         </ul>
       </div>
@@ -349,12 +417,20 @@ export function FormFeriasRh({
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {linhas.map((l, i) => {
           const dias = l.inicio && l.fim ? diasCorridos(l.inicio, l.fim) : 0;
+          /* Ninguém altera período já iniciado ou usufruído da programação original. */
+          const travado =
+            !!alterar &&
+            periodosOrig.some(
+              (o) => o.inicio === l.inicio && o.fim === l.fim && o.inicio <= hojeBrasiliaISO()
+            );
           return (
             <div
               key={i}
               style={{
                 display: "grid",
-                gridTemplateColumns: "auto minmax(0,1fr) minmax(0,1fr) auto auto",
+                gridTemplateColumns: isEstagiario
+                  ? "auto minmax(0,1fr) minmax(0,1fr) auto auto"
+                  : "auto minmax(0,1fr) minmax(0,1fr) auto auto auto",
                 gap: 8,
                 alignItems: "end"
               }}
@@ -368,8 +444,12 @@ export function FormFeriasRh({
                 <label style={label}>Início</label>
                 <input
                   type="date"
-                  style={input}
+                  style={travado ? { ...input, background: "var(--cream-100)" } : input}
                   value={l.inicio}
+                  disabled={travado}
+                  title={
+                    travado ? "Período já iniciado ou usufruído: não pode ser alterado" : undefined
+                  }
                   onChange={(e) =>
                     setLinhas((prev) =>
                       prev.map((x, k) => (k === i ? { ...x, inicio: e.target.value } : x))
@@ -381,8 +461,9 @@ export function FormFeriasRh({
                 <label style={label}>Fim</label>
                 <input
                   type="date"
-                  style={input}
+                  style={travado ? { ...input, background: "var(--cream-100)" } : input}
                   value={l.fim}
+                  disabled={travado}
                   min={l.inicio || undefined}
                   onChange={(e) =>
                     setLinhas((prev) =>
@@ -391,16 +472,41 @@ export function FormFeriasRh({
                   }
                 />
               </div>
+              {!isEstagiario && (
+                <CampoAdiantamento13
+                  marcado={!!l.adiantamento13}
+                  motivo={
+                    travado
+                      ? "Período já iniciado ou usufruído: não pode ser alterado"
+                      : motivoSemAdiantamento13(
+                          l.inicio,
+                          l.fim,
+                          linhas.some(
+                            (q, k) =>
+                              k !== i && q.adiantamento13 && periodoPodeAdiantar13(q.inicio, q.fim)
+                          )
+                        )
+                  }
+                  onChange={(v) =>
+                    setLinhas((prev) =>
+                      prev.map((x, k) => ({ ...x, adiantamento13: k === i ? v : false }))
+                    )
+                  }
+                  estiloRotulo={label}
+                  estiloCampo={input}
+                />
+              )}
               <span
                 style={{ fontSize: 12, color: "var(--ink-500)", paddingBottom: 9, minWidth: 48 }}
               >
                 {dias > 0 ? `${dias} dias` : ""}
+                {travado ? " · usufruído" : ""}
               </span>
               <button
                 type="button"
                 title="Remover período"
                 style={{ ...btnMini, color: "var(--red)", marginBottom: 4 }}
-                disabled={linhas.length === 1}
+                disabled={linhas.length === 1 || travado}
                 onClick={() => setLinhas((prev) => prev.filter((_, k) => k !== i))}
               >
                 −
@@ -435,20 +541,6 @@ export function FormFeriasRh({
             </select>
           </div>
         )}
-        {!isEstagiario && (
-          <div>
-            <label style={label}>Adiantamento do 13º (1ª parcela)</label>
-            <select
-              style={{ ...input, width: 170 }}
-              value={adiantamento13}
-              onChange={(e) => setAdiantamento13(e.target.value as "" | "sim" | "nao")}
-            >
-              <option value="">Não informado</option>
-              <option value="sim">Sim</option>
-              <option value="nao">Não</option>
-            </select>
-          </div>
-        )}
         <p
           style={{
             margin: 0,
@@ -467,11 +559,42 @@ export function FormFeriasRh({
         >
           <input
             type="checkbox"
+            style={{ marginTop: 2 }}
             checked={ignorarVedacao}
             onChange={(e) => setIgnorarVedacao(e.target.checked)}
           />
-          Ignorar a vedação (início antes de feriado/fim de semana) — explique na justificativa.
+          <span>
+            <strong>Permitir começar perto de feriado ou fim de semana</strong>
+            <br />
+            <span style={{ color: "var(--ink-600)", fontSize: 12 }}>
+              Pela regra do ACT, as férias não podem começar nos dias que antecedem feriado ou
+              repouso semanal (fim de semana), nem em dia sem expediente. Marque só para liberar
+              essa data em caráter excepcional e explique o motivo na justificativa.
+            </span>
+          </span>
         </label>
+      )}
+
+      {periodosPassados.length > 0 && (
+        <div>
+          <label style={label}>
+            Observações — documentos formalizados por outros meios {alterar ? "" : "*"}{" "}
+            <span style={{ fontWeight: 400 }}>(mín. 10 caracteres)</span>
+          </label>
+          <p style={{ margin: "0 0 4px", fontSize: 11.5, color: "var(--ink-500)" }}>
+            {periodosPassados.map((p) => `${p.ordem}º período`).join(", ")} já iniciado(s) ou
+            passado(s): sem Aviso e Recibo no sistema. Os períodos futuros exigem os dois
+            documentos.
+            {alterar ? " Períodos já resolvidos na programação anterior são mantidos." : ""}
+          </p>
+          <textarea
+            rows={2}
+            value={obsDocumentos}
+            onChange={(e) => setObsDocumentos(e.target.value)}
+            placeholder="Ex.: Aviso e Recibo assinados em papel, arquivados na pasta funcional…"
+            style={{ ...input, fontFamily: "inherit", resize: "vertical" }}
+          />
+        </div>
       )}
 
       <div>
@@ -483,7 +606,7 @@ export function FormFeriasRh({
           style={{ ...input, resize: "vertical" }}
           value={justificativa}
           onChange={(e) => setJustificativa(e.target.value)}
-          placeholder="Ex.: Programação definida com a gerência; regularização de férias gozadas…"
+          placeholder="Ex.: Programação definida com a gerência; regularização de férias usufruídas…"
         />
       </div>
 
@@ -527,7 +650,15 @@ export function FormFeriasRh({
             gap: 6
           }}
         >
-          <strong>Confirme {alterar ? "a alteração" : "o agendamento"}:</strong>
+          <strong>
+            Confirme{" "}
+            {alterar
+              ? "a alteração"
+              : consolidar
+                ? "a consolidação (aprovada na hora)"
+                : "o agendamento"}
+            :
+          </strong>
           {[...linhas]
             .sort((a, b) => (a.inicio < b.inicio ? -1 : 1))
             .map((l, i) => (

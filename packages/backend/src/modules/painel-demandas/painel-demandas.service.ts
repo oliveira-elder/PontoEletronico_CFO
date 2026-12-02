@@ -1,3 +1,4 @@
+import { proximoFimContrato, ROTULO_ORIGEM_FIM_CONTRATO } from "../../utils/fim-contrato";
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { dataCivilISO, hojeBrasiliaISO } from "../../utils/horario-brasilia";
@@ -83,7 +84,7 @@ export class PainelDemandasService {
     const etapas: Array<[string, string, string, number]> = [
       ["sol-chefe", "Aguardando o chefe", "PENDENTE", 10],
       ["sol-rh", "Aguardando o RH", "AGUARDANDO_RH", 5],
-      ["sol-gerente-rh", "Aguardando o Gerente de RH", "AGUARDANDO_GESTOR_RH", 0],
+      ["sol-gerente-rh", "Aguardando o Chefe de RH", "AGUARDANDO_GESTOR_RH", 0],
       [
         "sol-documento",
         "Aguardando documento do funcionário",
@@ -273,23 +274,36 @@ export class PainelDemandasService {
     const limite = dataCivilISO(
       new Date(Date.parse(`${hoje}T12:00:00-03:00`) + avisoDias * 86400000)
     );
-    const contratos = await this.prisma.funcionario.findMany({
+    /* Aviso pela data que ocorrer primeiro: término do contrato/curso, desligamento agendado ou fim da lotação. */
+    const faixa = { gte: new Date(`${hoje}T00:00:00Z`), lte: new Date(`${limite}T00:00:00Z`) };
+    const candidatos = await this.prisma.funcionario.findMany({
       where: {
         ativo: true,
         categoria: { in: ["ESTAGIARIO", "MENOR_APRENDIZ"] },
-        contratoTermino: {
-          gte: new Date(`${hoje}T00:00:00Z`),
-          lte: new Date(`${limite}T00:00:00Z`)
-        }
+        OR: [{ contratoTermino: faixa }, { dataDesligamento: faixa }, { lotacaoTermino: faixa }]
       },
-      orderBy: { contratoTermino: "asc" },
       select: {
         matricula: true,
         categoria: true,
         contratoTermino: true,
+        dataDesligamento: true,
+        lotacaoTermino: true,
         user: { select: { name: true } }
       }
     });
+    const contratos = candidatos
+      .flatMap((c) => {
+        const prox = proximoFimContrato(
+          {
+            contratoTermino: c.contratoTermino ? dataCivilISO(c.contratoTermino) : null,
+            dataDesligamento: c.dataDesligamento ? dataCivilISO(c.dataDesligamento) : null,
+            lotacaoTermino: c.lotacaoTermino ? dataCivilISO(c.lotacaoTermino) : null
+          },
+          hoje
+        );
+        return prox && prox.data <= limite ? [{ ...c, fim: prox.data, origem: prox.origem }] : [];
+      })
+      .sort((a, b) => a.fim.localeCompare(b.fim));
     cartoes.push({
       id: "contratos-a-vencer",
       secao: "Contratos e cadastro",
@@ -302,7 +316,7 @@ export class PainelDemandasService {
         nome: c.user.name,
         matricula: c.matricula,
         categoria: c.categoria,
-        extra: `termina em ${dataCivilISO(c.contratoTermino!)}`
+        extra: `termina em ${c.fim} (${ROTULO_ORIGEM_FIM_CONTRATO[c.origem].toLowerCase()})`
       }))
     });
     const [semLotacao, gerencias] = await Promise.all([

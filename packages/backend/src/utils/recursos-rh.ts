@@ -194,7 +194,7 @@ export const ABAS_RH: AbaRh[] = [
       f(
         "auditoria.funcionarios.corrigir-ponto",
         "Corrigir ponto",
-        "Lançar correção de ponto (vai ao Gerente de RH)."
+        "Lançar correção de ponto (vai ao Chefe de RH)."
       ),
       f(
         "auditoria.funcionarios.liberar-banco-horas",
@@ -472,14 +472,12 @@ export const CAMPOS_SISTEMA_POR_FUNCAO: Record<string, string[]> = {
   "configuracoes.registro.salvar": [
     "modoDesktop",
     "modoMobile",
-    "modoHibrido",
     "modoViagem",
     "desktopCheckSubrede",
     "desktopCheckGeo",
     "mobileCheckSubrede",
     "mobileCheckGeo",
     "mobileExigirFoto",
-    "hibridoExigirFoto",
     "cicloCompletoEmCasaDesde",
     "cicloCompletoPresencialDesde"
   ],
@@ -513,7 +511,11 @@ export const CAMPOS_SISTEMA_POR_FUNCAO: Record<string, string[]> = {
     "interjornadaMin",
     "intervaloLongoAcimaDeMin",
     "intervaloCurtoAcimaDeMin",
-    "intervaloCurtoMinMin"
+    "intervaloCurtoMinMin",
+    "lactanteMinutosDia",
+    "lactanteDuracaoPadrao",
+    "lactanteDuracaoUnidadePadrao",
+    "lactanteInicioPadrao"
   ],
   "configuracoes.periodos.aviso-contrato": [
     "contratoAvisoAntecedenciaDias",

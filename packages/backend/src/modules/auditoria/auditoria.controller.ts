@@ -733,6 +733,13 @@ export class AuditoriaController {
     return this.auditoriaService.getSaldoFeriasFuncionario(id);
   }
 
+  /** Tudo o que aconteceu com as férias do funcionário, em ordem (rastreabilidade). */
+  @Get("rh/funcionarios/:id/ferias/linha-do-tempo")
+  @Roles("RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN")
+  linhaDoTempoFerias(@Param("id") id: string) {
+    return this.auditoriaService.getHistoricoFeriasFuncionario(id);
+  }
+
   /* ─── Férias agendadas pelo RH ─── */
 
   @RecursoRh("auditoria.funcionarios.ferias")
@@ -744,6 +751,71 @@ export class AuditoriaController {
     @Query("ate") ate: string
   ) {
     return this.auditoriaService.getCalendarioFeriasRh(id, de, ate);
+  }
+
+  @RecursoRh("auditoria.funcionarios.ferias")
+  @Post("rh/solicitacoes/:id/ferias/periodos/:ordem/dispensa")
+  @Roles("RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN")
+  dispensarDocumentosPeriodoFerias(
+    @Param("id") id: string,
+    @Param("ordem") ordem: string,
+    @Body() body: { observacao?: string },
+    @Request() req: AuthRequest
+  ) {
+    return this.auditoriaService.dispensarDocumentosPeriodoFerias(
+      id,
+      Number(ordem),
+      body?.observacao ?? "",
+      req.user.sub
+    );
+  }
+
+  @RecursoRh("auditoria.funcionarios.ferias")
+  @Post("rh/funcionarios/:id/ferias/:solicitacaoId/periodos/:ordem/cancelar")
+  @Roles("RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN")
+  cancelarPeriodoFeriasRh(
+    @Param("id") id: string,
+    @Param("solicitacaoId") solicitacaoId: string,
+    @Param("ordem") ordem: string,
+    @Body() body: { justificativa?: string },
+    @Request() req: AuthRequest
+  ) {
+    return this.auditoriaService.cancelarPeriodoFeriasRh(
+      id,
+      solicitacaoId,
+      Number(ordem),
+      body?.justificativa ?? "",
+      req.user.sub
+    );
+  }
+
+  /** Altera um período não iniciado, ou reagenda dias cancelados, com ou sem fluxo. */
+  @RecursoRh("auditoria.funcionarios.ferias")
+  @Post("rh/funcionarios/:id/ferias/:solicitacaoId/reprogramar")
+  @Roles("RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN")
+  reprogramarPeriodoFeriasRh(
+    @Param("id") id: string,
+    @Param("solicitacaoId") solicitacaoId: string,
+    @Body() body: Parameters<AuditoriaService["reprogramarPeriodoFeriasRh"]>[2],
+    @Request() req: AuthRequest
+  ) {
+    return this.auditoriaService.reprogramarPeriodoFeriasRh(
+      id,
+      solicitacaoId,
+      body ?? {},
+      req.user.sub
+    );
+  }
+
+  @RecursoRh("auditoria.funcionarios.ferias")
+  @Post("rh/funcionarios/:id/ferias/consolidar")
+  @Roles("RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN")
+  consolidarFeriasRh(
+    @Param("id") id: string,
+    @Body() body: FeriasRhEntrada,
+    @Request() req: AuthRequest
+  ) {
+    return this.auditoriaService.consolidarFeriasRh(id, body, req.user.sub);
   }
 
   @RecursoRh("auditoria.funcionarios.ferias")
@@ -820,7 +892,7 @@ export class AuditoriaController {
   }
 
   @Patch("admin/correcoes-rh/:id")
-  @Roles("ponto-admin", "PONTO_ADMIN")
+  @Roles("ponto-admin", "PONTO_ADMIN", "CHEFE_RH")
   adminAprovarCorrecaoRH(
     @Param("id") id: string,
     @Body() body: { decisao: "APROVAR" | "REJEITAR"; observacao?: string },

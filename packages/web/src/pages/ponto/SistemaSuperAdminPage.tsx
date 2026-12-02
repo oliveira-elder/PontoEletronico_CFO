@@ -150,7 +150,7 @@ export function SistemaSuperAdminPage() {
     setOk("");
     try {
       await api.post("/sistema/super-admins", { userId: selectedUserId });
-      setOk("Super Administrador concedido. Gerente GERTI e responsável de RH foram notificados.");
+      setOk("Super Administrador concedido. Chefe GERTI e responsável de RH foram notificados.");
       setSelectedUserId("");
       await carregar();
     } catch (e) {
@@ -193,7 +193,7 @@ export function SistemaSuperAdminPage() {
         mesReferencia: mesRef,
         observacao: obsStart || undefined
       });
-      setOk("Solicitação de Start enviada para aprovação do gerente da GERTI.");
+      setOk("Solicitação de Start enviada para aprovação do chefe da GERTI.");
       setObsStart("");
       await carregar();
     } catch (e) {
@@ -332,7 +332,7 @@ export function SistemaSuperAdminPage() {
           >
             <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Conceder permissão</h2>
             <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 14 }}>
-              Apenas usuários ativos da GERTI. O gerente da GERTI e o responsável de RH serão
+              Apenas usuários ativos da GERTI. O chefe da GERTI e o responsável de RH serão
               notificados por e-mail e no sistema.
             </p>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
@@ -526,7 +526,7 @@ export function SistemaSuperAdminPage() {
             >
               <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Solicitar Start</h2>
               <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 14 }}>
-                Define o mês de go-live. Após aprovação do gerente da GERTI e do responsável de RH
+                Define o mês de go-live. Após aprovação do chefe da GERTI e do responsável de RH
                 (dupla confirmação), zera o banco de horas (marco global) e restringe o histórico de
                 teste. Configurações e usuários são preservados.
               </p>

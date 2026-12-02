@@ -1,7 +1,12 @@
+import { COR_AD13, ROTULO_AD13, type PeriodoComAd13 } from "../../utils/feriasAdiantamento13";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../hooks/useApi";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { nomeArquivoRelatorioMes } from "../../utils/nomeArquivo";
+import {
+  ProgramacaoFerias,
+  type LinhaProgramacao
+} from "../../components/ferias/ProgramacaoFerias";
 
 /** Aba global de férias da Auditoria: controle geral por funcionário, do mais problemático ao melhor. */
 
@@ -34,6 +39,7 @@ interface Ciclo {
   diasParaVencer: number | null;
   emAnalise: boolean;
   adiantamento13: boolean | null;
+  adiantamento13Periodos?: PeriodoComAd13[];
   gravidade: Gravidade;
 }
 interface Item {
@@ -52,6 +58,7 @@ interface Item {
   diasEmDobro: number;
   abono: boolean;
   adiantamento13: boolean | null;
+  adiantamento13Periodos?: PeriodoComAd13[];
   status: Status;
   gravidade: Gravidade;
   proximoVencimento: string | null;
@@ -65,6 +72,7 @@ interface Painel {
   marcoInicial: string | null;
   resumo: Record<Gravidade | "total", number>;
   itens: Item[];
+  programacao?: LinhaProgramacao[];
 }
 
 const GRAV: Record<Gravidade, { label: string; cor: string; bg: string; dica: string }> = {
@@ -72,7 +80,7 @@ const GRAV: Record<Gravidade, { label: string; cor: string; bg: string; dica: st
     label: "Remuneração em dobro",
     cor: "#fff",
     bg: "#7f1d1d",
-    dica: "Período concessivo encerrado sem gozo completo (CLT art. 137): remuneração em dobro dos dias não gozados."
+    dica: "Período concessivo encerrado sem gozo completo (CLT art. 137): remuneração em dobro dos dias não usufruídos."
   },
   VENCE_CRITICO: {
     label: "Vence em até 30 dias",
@@ -96,13 +104,13 @@ const GRAV: Record<Gravidade, { label: string; cor: string; bg: string; dica: st
     label: "Vencida, não programada",
     cor: "#9a3412",
     bg: "#fed7aa",
-    dica: "Período aquisitivo cumprido (direito adquirido) e nenhuma férias gozada ou agendada."
+    dica: "Período aquisitivo cumprido (direito adquirido) e nenhuma férias usufruída ou programada."
   },
   PARCIAL: {
     label: "Parcial",
     cor: "#92400e",
     bg: "#fef3c7",
-    dica: "Parte dos dias foi gozada, vendida ou agendada; restam dias sem programar."
+    dica: "Parte dos dias foi usufruída, vendida ou programada; restam dias sem programar."
   },
   FRACIONAMENTO_IRREGULAR: {
     label: "Fracionamento irregular",
@@ -114,7 +122,7 @@ const GRAV: Record<Gravidade, { label: string; cor: string; bg: string; dica: st
     label: "Programada",
     cor: "#1a4f7a",
     bg: "#dbeafe",
-    dica: "Todos os dias pendentes estão agendados."
+    dica: "Todos os dias pendentes estão programados."
   },
   EM_GOZO: {
     label: "Em gozo",
@@ -123,7 +131,7 @@ const GRAV: Record<Gravidade, { label: string; cor: string; bg: string; dica: st
     dica: "Em férias hoje."
   },
   EM_DIA: {
-    label: "Em dia",
+    label: "Em andamento",
     cor: "#166534",
     bg: "#dcfce7",
     dica: "Sem pendência: férias usufruídas ou ainda dentro do período aquisitivo."
@@ -158,6 +166,111 @@ const fmt = (iso: string | null | undefined) =>
   iso ? iso.slice(0, 10).split("-").reverse().join("/") : "—";
 const sn = (v: boolean | null) => (v === null ? "—" : v ? "Sim" : "Não");
 
+/** 13º de cada período, para o CSV. */
+const texto13 = (v: boolean | null, ps?: PeriodoComAd13[]) =>
+  ps?.length
+    ? ps.map((p) => `${fmt(p.inicio)} a ${fmt(p.fim)}: ${ROTULO_AD13[p.situacao]}`).join(" | ")
+    : sn(v);
+
+/** Períodos de férias do ciclo, em ordem de data (até 3 por ciclo). */
+const periodosDoCiclo = (c: Ciclo | undefined) =>
+  [...(c?.adiantamento13Periodos ?? [])].sort((a, b) => a.inicio.localeCompare(b.inicio));
+
+/** Dias corridos do período, incluindo o primeiro e o último. */
+const diasDoPeriodo = (p: PeriodoComAd13) =>
+  Math.round(
+    (Date.parse(`${p.fim}T12:00:00Z`) - Date.parse(`${p.inicio}T12:00:00Z`)) / 86_400_000
+  ) + 1;
+
+/** Um período de férias: datas e dias. */
+function PeriodoFeriasCelula({ p }: { p: PeriodoComAd13 }) {
+  return (
+    <div style={{ lineHeight: 1.45 }}>
+      <div>
+        {fmt(p.inicio)} a {fmt(p.fim)}
+      </div>
+      <div style={{ fontSize: 11, color: "var(--ink-500)" }}>{diasDoPeriodo(p)} dias</div>
+    </div>
+  );
+}
+
+/** 13º de cada período do ciclo. */
+function Celula13Periodos({ periodos }: { periodos: PeriodoComAd13[] }) {
+  if (!periodos.length) return <>—</>;
+  return (
+    <>
+      {periodos.map((p, k) => (
+        <div
+          key={`${p.inicio}-${k}`}
+          style={{ lineHeight: 1.45 }}
+          title={`${fmt(p.inicio)} a ${fmt(p.fim)}`}
+        >
+          {k + 1}º:{" "}
+          <strong style={{ color: COR_AD13[p.situacao] }}>{ROTULO_AD13[p.situacao]}</strong>
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Aquisitivo e concessivo do ciclo. */
+function AquisitivoCiclo({ c, comNumero }: { c: Ciclo; comNumero: boolean }) {
+  return (
+    <>
+      <div>
+        {comNumero ? `Ciclo ${c.numero}: ` : ""}
+        {fmt(c.inicio)} a {fmt(c.fim)}
+        {comNumero && c.emAnalise && (
+          <span style={{ fontSize: 11, color: "#8a6a00", fontWeight: 700 }}> · em análise</span>
+        )}
+      </div>
+      <div style={{ fontSize: 11, color: "var(--ink-500)" }}>
+        {c.vencido ? "Vencido" : "Em formação"} · concessivo até {fmt(c.concessivoFim)}
+        {c.vencido && c.diasParaVencer !== null
+          ? c.diasParaVencer < 0
+            ? ` (venceu há ${-c.diasParaVencer} dias)`
+            : ` (${c.diasParaVencer} dias)`
+          : ""}
+      </div>
+    </>
+  );
+}
+
+/** Colunas de um ciclo (1º, 2º e 3º período, 13º e dias): as mesmas na linha da pessoa e nas abertas. */
+function CelulasPeriodos({ c }: { c: Ciclo | undefined }) {
+  const periodos = periodosDoCiclo(c);
+  return (
+    <>
+      {[0, 1, 2].map((k) => {
+        /* Até 3 por ciclo; se houver mais (registro antigo), vão no 3º. */
+        const desta = k < 2 ? periodos.slice(k, k + 1) : periodos.slice(2);
+        return (
+          <td key={k}>
+            {desta.length
+              ? desta.map((p, n) => <PeriodoFeriasCelula key={`${p.inicio}-${n}`} p={p} />)
+              : "—"}
+          </td>
+        );
+      })}
+      <td>
+        <Celula13Periodos periodos={periodos} />
+      </td>
+      <td style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+        {c ? (
+          <>
+            <div>Usuf.: {c.gozados}</div>
+            <div>Prog.: {c.agendados}</div>
+            <div>Abono: {c.vendidos > 0 ? `${c.vendidos}d` : "Não"}</div>
+            {c.vencido && <div>Sem prog.: {c.naoProgramados}</div>}
+          </>
+        ) : (
+          "—"
+        )}
+      </td>
+    </>
+  );
+}
+
 const input: React.CSSProperties = {
   height: 38,
   padding: "0 10px",
@@ -181,7 +294,8 @@ function Selo({ g }: { g: Gravidade }) {
         fontWeight: 700,
         color: s.cor,
         background: s.bg,
-        whiteSpace: "nowrap"
+        whiteSpace: "normal",
+        lineHeight: 1.3
       }}
     >
       {s.label}
@@ -202,6 +316,8 @@ export function FeriasControlePage({ embutida = false }: { embutida?: boolean })
     Array<{ id: string; nome: string; sigla: string | null }>
   >([]);
   const [aberto, setAberto] = useState<Set<string>>(new Set());
+  /* "programacao": colunas usadas pelo RH; "controle": ciclos e gravidade pela CLT. */
+  const [visao, setVisao] = useState<"programacao" | "controle">("programacao");
 
   /* Carrega o quadro completo UMA vez; busca, filtros e cartões filtram na hora, no navegador. */
   const carregar = useCallback(async () => {
@@ -256,8 +372,8 @@ export function FeriasControlePage({ embutida = false }: { embutida?: boolean })
         "Aquisitivo fim",
         "Concessivo até",
         "Vencido",
-        "Gozados",
-        "Agendados",
+        "Usufruídos",
+        "Programados",
         "Vendidos",
         "Dias sem programar",
         "Dias com remuneração em dobro",
@@ -306,7 +422,7 @@ export function FeriasControlePage({ embutida = false }: { embutida?: boolean })
           c.vendidos,
           c.vencido ? c.naoProgramados : 0,
           c.diasEmDobro,
-          sn(c.adiantamento13),
+          texto13(c.adiantamento13, c.adiantamento13Periodos),
           c.anteriorAoControle ? "Anterior ao controle" : GRAV[c.gravidade].label,
           STATUS_LABEL[i.status]
         ]);
@@ -476,32 +592,97 @@ export function FeriasControlePage({ embutida = false }: { embutida?: boolean })
           </button>
         )}
         <span style={{ flex: 1 }} />
-        <button className="btn btn-ghost btn-sm" onClick={exportarCsv} disabled={!itens.length}>
-          ⬇ Exportar CSV
-        </button>
+        {visao === "controle" && (
+          <button className="btn btn-ghost btn-sm" onClick={exportarCsv} disabled={!itens.length}>
+            ⬇ Exportar CSV
+          </button>
+        )}
       </div>
 
-      <div className="card-flat" style={{ padding: 0, overflowX: "auto" }}>
-        <table className="table-cfo table-cfo-destaque" style={{ width: "100%", fontSize: 13 }}>
+      {/* Abas no mesmo padrão das abas da Auditoria */}
+      <div
+        role="tablist"
+        style={{
+          display: "flex",
+          gap: 2,
+          marginBottom: 14,
+          borderBottom: "2px solid rgba(122,30,38,0.08)",
+          overflowX: "auto"
+        }}
+      >
+        {(
+          [
+            ["programacao", "Programação"],
+            ["controle", "Controle por ciclo"]
+          ] as const
+        ).map(([v, rotulo]) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={visao === v}
+            onClick={() => setVisao(v)}
+            style={{
+              padding: "8px 16px",
+              borderRadius: "var(--radius-md) var(--radius-md) 0 0",
+              border: "none",
+              background: visao === v ? "var(--burgundy-600)" : "transparent",
+              color: visao === v ? "#fff" : "var(--ink-500)",
+              fontWeight: 600,
+              fontSize: 12.5,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+              flexShrink: 0
+            }}
+          >
+            {rotulo}
+          </button>
+        ))}
+      </div>
+
+      {visao === "programacao" && (
+        <ProgramacaoFerias
+          linhas={(painel?.programacao ?? []).filter((l) =>
+            itens.some((i) => i.funcionarioId === l.funcionarioId)
+          )}
+          pessoas={new Map(itens.map((i) => [i.funcionarioId, i]))}
+          onSalvo={() => void carregar()}
+        />
+      )}
+
+      <div
+        className="card-flat"
+        style={{
+          padding: 0,
+          overflowX: isMobile ? "auto" : "hidden",
+          display: visao === "controle" ? undefined : "none"
+        }}
+      >
+        <table
+          className="table-cfo table-cfo-destaque table-cfo-ciclos"
+          style={{ fontSize: 12.5, minWidth: isMobile ? 900 : undefined }}
+        >
+          <colgroup>
+            {["15%", "13%", "14%", "14%", "14%", "11%", "8%", "11%"].map((w, k) => (
+              <col key={k} style={{ width: w }} />
+            ))}
+          </colgroup>
           <thead>
             <tr>
               <th>Funcionário</th>
-              <th>Gerência</th>
-              <th>Admissão</th>
               <th>Ciclo em atenção</th>
-              <th style={{ textAlign: "center" }}>Gozados</th>
-              <th style={{ textAlign: "center" }}>Agendados</th>
-              <th style={{ textAlign: "center" }}>Abono</th>
-              <th style={{ textAlign: "center" }}>13º</th>
-              <th>Status</th>
-              <th>Documentos</th>
+              <th>1º Período</th>
+              <th>2º Período</th>
+              <th>3º Período</th>
+              <th>13º por período</th>
+              <th>Dias</th>
               <th>Situação</th>
             </tr>
           </thead>
           <tbody>
             {itens.length === 0 && (
               <tr>
-                <td colSpan={11} style={{ textAlign: "center", color: "var(--ink-500)" }}>
+                <td colSpan={8} style={{ textAlign: "center", color: "var(--ink-500)" }}>
                   {painel ? "Nenhum funcionário encontrado." : "Carregando…"}
                 </td>
               </tr>
@@ -516,126 +697,83 @@ export function FeriasControlePage({ embutida = false }: { embutida?: boolean })
                       ORDEM.indexOf(a.gravidade) - ORDEM.indexOf(b.gravidade) || a.numero - b.numero
                   )[0] ?? i.ciclos[i.ciclos.length - 1];
               const exp = aberto.has(i.funcionarioId);
+              /* Abertos: só o histórico (ciclos anteriores ao que está em atenção), do mais novo ao mais antigo. */
+              const outros = i.ciclos
+                .filter((c) => !!foco && c.numero < foco.numero)
+                .sort((a, b) => b.numero - a.numero);
               return (
                 <React.Fragment key={i.funcionarioId}>
                   <tr
                     onClick={() => alternar(i.funcionarioId)}
-                    style={{ cursor: i.ciclos.length ? "pointer" : "default" }}
+                    style={{ cursor: outros.length ? "pointer" : "default" }}
                   >
                     <td>
                       <strong>
-                        {i.ciclos.length > 0 && (exp ? "▾ " : "▸ ")}
+                        {outros.length > 0 && (exp ? "▾ " : "▸ ")}
                         {i.nome}
                       </strong>
                       <div style={{ fontSize: 11, color: "var(--ink-500)" }}>
                         {i.matricula ?? "—"} · {CATEGORIA_LABEL[i.categoria] ?? i.categoria}
                       </div>
+                      <div style={{ fontSize: 11, color: "var(--ink-500)" }}>
+                        {i.gerencia ?? "—"} · adm. {fmt(i.dataAdmissao)}
+                      </div>
                     </td>
-                    <td>{i.gerencia ?? "—"}</td>
-                    <td>{fmt(i.dataAdmissao)}</td>
-                    <td>
-                      {foco ? (
-                        <>
-                          <div>
-                            Ciclo {foco.numero}: {fmt(foco.inicio)} a {fmt(foco.fim)}
-                          </div>
-                          <div style={{ fontSize: 11, color: "var(--ink-500)" }}>
-                            {foco.vencido ? "Vencido" : "Em formação"} · concessivo até{" "}
-                            {fmt(foco.concessivoFim)}
-                            {foco.vencido && foco.diasParaVencer !== null
-                              ? foco.diasParaVencer < 0
-                                ? ` (venceu há ${-foco.diasParaVencer} dias)`
-                                : ` (${foco.diasParaVencer} dias)`
-                              : ""}
-                          </div>
-                        </>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td style={{ textAlign: "center" }}>{i.gozados}</td>
-                    <td style={{ textAlign: "center" }}>{i.agendados}</td>
-                    <td style={{ textAlign: "center" }}>
-                      {i.abono ? `Sim (${i.vendidos}d)` : "Não"}
-                    </td>
-                    <td style={{ textAlign: "center" }}>{sn(i.adiantamento13)}</td>
-                    <td>
-                      {i.ciclos.length === 0 ? "—" : STATUS_LABEL[i.status]}
-                      {i.diasEmDobro > 0 && (
-                        <div style={{ fontSize: 11, color: "#7f1d1d", fontWeight: 700 }}>
-                          {i.diasEmDobro} dias com remuneração em dobro
-                        </div>
-                      )}
-                    </td>
-                    <td style={{ whiteSpace: "nowrap", fontSize: 12 }}>
-                      {(i.docsVencidos ?? 0) > 0 ? (
-                        <span style={{ color: "var(--red)", fontWeight: 700 }}>
-                          {i.docsVencidos} vencido(s)
-                        </span>
-                      ) : (i.docsPendentes ?? 0) > 0 ? (
-                        <span style={{ color: "#8a6a00", fontWeight: 600 }}>
-                          {i.docsPendentes} p/ assinar
-                        </span>
-                      ) : (
-                        <span style={{ color: "var(--ink-400)" }}>—</span>
-                      )}
-                    </td>
+                    <td>{foco ? <AquisitivoCiclo c={foco} comNumero /> : "—"}</td>
+                    <CelulasPeriodos c={foco} />
                     <td>
                       <Selo g={i.gravidade} />
+                      <div style={{ fontSize: 11.5, marginTop: 3 }}>
+                        {i.ciclos.length === 0 ? "—" : STATUS_LABEL[i.status]}
+                      </div>
+                      {i.diasEmDobro > 0 && (
+                        <div style={{ fontSize: 11, color: "#7f1d1d", fontWeight: 700 }}>
+                          {i.diasEmDobro} dias em dobro
+                        </div>
+                      )}
+                      {(i.docsVencidos ?? 0) > 0 ? (
+                        <div style={{ fontSize: 11, color: "var(--red)", fontWeight: 700 }}>
+                          Docs.: {i.docsVencidos} vencido(s)
+                        </div>
+                      ) : (
+                        (i.docsPendentes ?? 0) > 0 && (
+                          <div style={{ fontSize: 11, color: "#8a6a00", fontWeight: 600 }}>
+                            Docs.: {i.docsPendentes} p/ assinar
+                          </div>
+                        )
+                      )}
                     </td>
                   </tr>
-                  {exp && (
-                    <tr>
-                      <td colSpan={11} style={{ background: "rgba(122,30,38,0.03)" }}>
-                        <table style={{ width: "100%", fontSize: 12.5 }}>
-                          <thead>
-                            <tr style={{ textAlign: "left", color: "var(--ink-500)" }}>
-                              <th>Ciclo</th>
-                              <th>Aquisitivo</th>
-                              <th>Concessivo até</th>
-                              <th style={{ textAlign: "center" }}>Gozados</th>
-                              <th style={{ textAlign: "center" }}>Agendados</th>
-                              <th style={{ textAlign: "center" }}>Vendidos</th>
-                              <th style={{ textAlign: "center" }}>Sem programar</th>
-                              <th style={{ textAlign: "center" }}>13º</th>
-                              <th>Situação</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {[...i.ciclos].reverse().map((c) => (
-                              <tr key={c.numero}>
-                                <td>
-                                  {c.numero}
-                                  {c.emAnalise ? " · em análise" : ""}
-                                </td>
-                                <td>
-                                  {fmt(c.inicio)} a {fmt(c.fim)} (
-                                  {c.vencido ? "vencido" : "em formação"})
-                                </td>
-                                <td>{fmt(c.concessivoFim)}</td>
-                                <td style={{ textAlign: "center" }}>{c.gozados}</td>
-                                <td style={{ textAlign: "center" }}>{c.agendados}</td>
-                                <td style={{ textAlign: "center" }}>{c.vendidos}</td>
-                                <td style={{ textAlign: "center" }}>
-                                  {c.vencido ? c.naoProgramados : "—"}
-                                </td>
-                                <td style={{ textAlign: "center" }}>{sn(c.adiantamento13)}</td>
-                                <td>
-                                  {c.anteriorAoControle ? (
-                                    <span style={{ color: "var(--ink-500)" }}>
-                                      Anterior ao controle
-                                    </span>
-                                  ) : (
-                                    <Selo g={c.gravidade} />
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </td>
-                    </tr>
-                  )}
+                  {exp &&
+                    outros.map((c) => (
+                      <tr key={c.numero} style={{ background: "rgba(122,30,38,0.03)" }}>
+                        <td style={{ paddingLeft: 24 }}>
+                          <strong>Ciclo {c.numero}</strong>
+                          {c.emAnalise && (
+                            <span style={{ fontSize: 11, color: "#8a6a00", fontWeight: 700 }}>
+                              {" "}
+                              · em análise
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <AquisitivoCiclo c={c} comNumero={false} />
+                        </td>
+                        <CelulasPeriodos c={c} />
+                        <td>
+                          {c.anteriorAoControle ? (
+                            <span style={{ color: "var(--ink-500)" }}>Anterior ao controle</span>
+                          ) : (
+                            <Selo g={c.gravidade} />
+                          )}
+                          {c.diasEmDobro > 0 && (
+                            <div style={{ fontSize: 11, color: "#7f1d1d", fontWeight: 700 }}>
+                              {c.diasEmDobro} dias em dobro
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
                 </React.Fragment>
               );
             })}

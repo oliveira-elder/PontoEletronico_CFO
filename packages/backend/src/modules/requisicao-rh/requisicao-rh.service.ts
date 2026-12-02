@@ -10,6 +10,7 @@ import { mkdir, writeFile } from "fs/promises";
 import { existsSync } from "fs";
 import { PrismaService } from "../../prisma/prisma.service";
 import { NotificacaoService } from "../notificacao/notificacao.service";
+import { MENSAGEM_FORMATO, lerArquivoRequisicao } from "../../utils/arquivo-requisicao";
 
 @Injectable()
 export class RequisicaoRhService {
@@ -49,19 +50,15 @@ export class RequisicaoRhService {
     subDir: string,
     id: string,
     base64: string,
-    suffix = ""
+    nomeArquivo?: string
   ): Promise<string> {
+    const lido = lerArquivoRequisicao(base64, nomeArquivo);
+    if (!lido) throw new BadRequestException(MENSAGEM_FORMATO);
     const dir = join(this.uploadDir, subDir);
     if (!existsSync(dir)) await mkdir(dir, { recursive: true });
 
-    const raw = base64.replace(/^data:[^;]+;base64,/, "");
-    const buf = Buffer.from(raw, "base64");
-    const isPdf =
-      base64.startsWith("data:application/pdf") ||
-      base64.startsWith("data:application/octet-stream");
-    const ext = isPdf ? "pdf" : "jpg";
-    const filename = `${id}${suffix}.${ext}`;
-    await writeFile(join(dir, filename), buf);
+    const filename = `${id}.${lido.ext}`;
+    await writeFile(join(dir, filename), lido.buffer);
     return `/uploads/requisicoes-rh/${subDir}/${filename}`;
   }
 
@@ -74,11 +71,16 @@ export class RequisicaoRhService {
       titulo: string;
       descricao?: string;
       arquivoBase64?: string;
+      arquivoNome?: string;
       prazo?: string;
       destinatarios: {
         modo: "individual" | "gerencia" | "todos" | "categoria";
         funcionarioIds?: string[];
-        funcionariosComDocumentos?: { funcionarioId: string; arquivoBase64?: string }[];
+        funcionariosComDocumentos?: {
+          funcionarioId: string;
+          arquivoBase64?: string;
+          arquivoNome?: string;
+        }[];
         gerenciaId?: string;
         categoria?: string;
       };
@@ -126,6 +128,18 @@ export class RequisicaoRhService {
     if (funcionarioIds.length === 0)
       throw new BadRequestException("Nenhum destinatário encontrado.");
 
+    /* Confere os anexos ANTES de criar: arquivo recusado não deixa requisição pela metade. */
+    const anexos = [
+      { base64: arquivoBase64, nome: body.arquivoNome },
+      ...(configDestinatarios.funcionariosComDocumentos ?? []).map((f) => ({
+        base64: f.arquivoBase64,
+        nome: f.arquivoNome
+      }))
+    ];
+    if (anexos.some((a) => a.base64 && !lerArquivoRequisicao(a.base64, a.nome))) {
+      throw new BadRequestException(MENSAGEM_FORMATO);
+    }
+
     const req = await this.prisma.requisicaoRh.create({
       data: {
         tipo: tipo as never,
@@ -140,7 +154,7 @@ export class RequisicaoRhService {
     });
 
     if (arquivoBase64) {
-      const url = await this.salvarArquivo("rh-docs", req.id, arquivoBase64);
+      const url = await this.salvarArquivo("rh-docs", req.id, arquivoBase64, body.arquivoNome);
       await this.prisma.requisicaoRh.update({ where: { id: req.id }, data: { arquivoUrl: url } });
     }
 
@@ -152,7 +166,7 @@ export class RequisicaoRhService {
       const docsMap = new Map(
         configDestinatarios.funcionariosComDocumentos
           .filter((f) => f.arquivoBase64)
-          .map((f) => [f.funcionarioId, f.arquivoBase64!])
+          .map((f) => [f.funcionarioId, { base64: f.arquivoBase64!, nome: f.arquivoNome }])
       );
       if (docsMap.size > 0) {
         const destRecords = await this.prisma.requisicaoRhDestinatario.findMany({
@@ -160,9 +174,14 @@ export class RequisicaoRhService {
           select: { id: true, funcionarioId: true }
         });
         for (const dest of destRecords) {
-          const b64 = docsMap.get(dest.funcionarioId);
-          if (b64) {
-            const url = await this.salvarArquivo(`individuais/${req.id}`, dest.id, b64);
+          const doc = docsMap.get(dest.funcionarioId);
+          if (doc) {
+            const url = await this.salvarArquivo(
+              `individuais/${req.id}`,
+              dest.id,
+              doc.base64,
+              doc.nome
+            );
             await this.prisma.requisicaoRhDestinatario.update({
               where: { id: dest.id },
               data: { arquivoIndividualUrl: url }
@@ -326,7 +345,7 @@ export class RequisicaoRhService {
   async responder(
     destinatarioId: string,
     keycloakSub: string,
-    body: { texto?: string; arquivoBase64?: string }
+    body: { texto?: string; arquivoBase64?: string; arquivoNome?: string }
   ) {
     const funcionarioId = await this.resolveFuncionarioId(keycloakSub);
 
@@ -341,7 +360,8 @@ export class RequisicaoRhService {
       arquivoUrl = await this.salvarArquivo(
         `respostas/${funcionarioId}`,
         dest.id,
-        body.arquivoBase64
+        body.arquivoBase64,
+        body.arquivoNome
       );
     }
 

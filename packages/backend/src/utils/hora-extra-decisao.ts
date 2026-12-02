@@ -1,7 +1,11 @@
 import type { PrismaClient } from "@prisma/client";
 import { dataBrasiliaISO } from "./horario-brasilia";
 import { categoriaSemHoraExtra, labelCategoriaSemIntervalo } from "./categoria-jornada";
-import { ensureModalidadeHistorico, modalidadeNoDia } from "./modalidade-historico";
+import {
+  ensureModalidadeHistorico,
+  modalidadeEfetivaNoDia,
+  modalidadeNoDia
+} from "./modalidade-historico";
 
 /**
  * Hora extra (saldo positivo do dia) e seu efeito no banco de horas — regra do ACT.
@@ -224,7 +228,8 @@ export async function carregarContextoHoraExtra(
   /* Modalidade (presencial/home office/híbrido) DE CADA DIA, pelo histórico com vigência:
      mudar a configuração hoje não recalcula os dias passados. */
   const vigencias = await ensureModalidadeHistorico(prisma, funcionarioId);
-  const modalidadeDoDia = (dia: string) => modalidadeNoDia(vigencias, dia);
+  /* Híbrido nos dias de casa segue as regras do home office. */
+  const modalidadeDoDia = (dia: string) => modalidadeEfetivaNoDia(vigencias, dia);
   const algumDiaRemoto = vigencias.some((v) => v.modalidade !== "PRESENCIAL");
 
   /* Local de cada dia (só nos dias em que a modalidade permite trabalhar em casa). */
@@ -555,7 +560,8 @@ export async function rotulosModalidadePorDia(
   const out: Record<string, string> = {};
   for (const [dia, local] of Object.entries(locais)) {
     if (local !== "HOME_OFFICE") continue;
-    out[dia] = modalidadeNoDia(vigencias, dia) === "HIBRIDO" ? "Híbrido" : "Home Office";
+    out[dia] =
+      modalidadeNoDia(vigencias, dia) === "HIBRIDO" ? "Híbrido - Home Office" : "Home Office";
   }
   return out;
 }

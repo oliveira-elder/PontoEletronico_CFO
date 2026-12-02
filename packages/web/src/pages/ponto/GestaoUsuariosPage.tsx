@@ -312,7 +312,7 @@ interface CandidatoApi {
   staffId: number | null;
   secaoNome: string;
   subsecao: string | null;
-  gerente: boolean;
+  chefe: boolean;
   completo: boolean;
   cadastrado: boolean;
   bloqueio: string | null;
@@ -459,7 +459,7 @@ function ModalBuscarMatricula({
             <div style={{ flex: 1, minWidth: 0 }}>
               <p style={{ margin: 0, fontWeight: 600, fontSize: 13 }}>
                 {c.nome}
-                {c.gerente && (
+                {c.chefe && (
                   <span style={{ marginLeft: 6, fontSize: 10.5, color: "var(--ink-500)" }}>
                     (gestor da seção)
                   </span>

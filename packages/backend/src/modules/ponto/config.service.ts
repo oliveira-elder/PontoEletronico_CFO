@@ -131,6 +131,40 @@ export class ConfigService {
       }
     }
 
+    /* Lactante (CLT art. 396): só o abatimento diário vale no cálculo; duração e início são sugestões. */
+    if (safe.lactanteMinutosDia !== undefined) {
+      const n = Number(safe.lactanteMinutosDia);
+      if (!Number.isInteger(n) || n < 0 || n > 240) {
+        throw new BadRequestException(
+          "O abatimento diário da lactante deve ser um inteiro de minutos entre 0 e 240."
+        );
+      }
+      safe.lactanteMinutosDia = n;
+    }
+    if (safe.lactanteDuracaoPadrao !== undefined) {
+      const n = Number(safe.lactanteDuracaoPadrao);
+      if (!Number.isInteger(n) || n < 1 || n > 3650) {
+        throw new BadRequestException(
+          "A duração padrão da lactante deve ser um inteiro maior que zero."
+        );
+      }
+      safe.lactanteDuracaoPadrao = n;
+    }
+    if (
+      safe.lactanteDuracaoUnidadePadrao !== undefined &&
+      safe.lactanteDuracaoUnidadePadrao !== "MESES" &&
+      safe.lactanteDuracaoUnidadePadrao !== "DIAS"
+    ) {
+      throw new BadRequestException("A unidade da duração padrão deve ser MESES ou DIAS.");
+    }
+    if (
+      safe.lactanteInicioPadrao !== undefined &&
+      safe.lactanteInicioPadrao !== "NASCIMENTO" &&
+      safe.lactanteInicioPadrao !== "MANUAL"
+    ) {
+      throw new BadRequestException("O início padrão da lactante deve ser NASCIMENTO ou MANUAL.");
+    }
+
     if (safe.interjornadaMin !== undefined) {
       const min = Number(safe.interjornadaMin);
       if (!Number.isInteger(min) || min < 0 || min > 1440) {

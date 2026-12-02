@@ -1,4 +1,10 @@
-import { Injectable } from "@nestjs/common";
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException
+} from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { SEM_ALTA_ADMINISTRACAO } from "../../utils/categoria-jornada";
 import {
@@ -7,6 +13,11 @@ import {
   type GravidadeFerias,
   type SolicitacaoFeriasControle
 } from "../../utils/ferias-controle";
+import {
+  chavePrazo,
+  montarProgramacaoFerias,
+  periodosPorVir
+} from "../../utils/ferias-programacao";
 import { dataBrasiliaISO, dataCivilISO, hojeBrasiliaISO } from "../../utils/horario-brasilia";
 
 const STATUS_FERIAS = [
@@ -17,7 +28,10 @@ const STATUS_FERIAS = [
   "AGUARDANDO_GESTOR_RH"
 ] as const;
 
-/** Controle geral de férias (aba global do RH). Só leitura: não altera solicitações nem saldos. */
+/**
+ * Controle geral de férias (aba global do RH). Não altera períodos, saldos nem aprovações; só grava o
+ * campo de planejamento "prazo de pagamento".
+ */
 @Injectable()
 export class FeriasControleService {
   constructor(private readonly prisma: PrismaService) {}
@@ -35,6 +49,58 @@ export class FeriasControleService {
       _min: { createdAt: true }
     });
     return r._min.createdAt ? dataBrasiliaISO(r._min.createdAt) : null;
+  }
+
+  /** Planejamento: define (ou limpa, com null) o prazo de pagamento de uma programação. */
+  async definirPrazoPagamento(solicitacaoId: string, prazo: string | null, keycloakSub: string) {
+    if (prazo !== null && !/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(prazo)) {
+      throw new BadRequestException("Informe uma data válida para o prazo de pagamento.");
+    }
+    const sol = await this.prisma.solicitacao.findUnique({
+      where: { id: solicitacaoId },
+      select: {
+        tipo: true,
+        status: true,
+        metadados: true,
+        funcionario: { select: { userId: true } }
+      }
+    });
+    if (
+      !sol ||
+      sol.tipo !== "FERIAS" ||
+      !(STATUS_FERIAS as readonly string[]).includes(sol.status)
+    ) {
+      throw new NotFoundException("Programação de férias não encontrada.");
+    }
+    const autor = await this.prisma.user.findFirst({
+      where: { externalId: keycloakSub },
+      select: { id: true, name: true }
+    });
+    if (autor && sol.funcionario?.userId === autor.id) {
+      throw new ForbiddenException(
+        "Você não pode alterar o planejamento das suas próprias férias."
+      );
+    }
+    const meta = (sol.metadados ?? {}) as Record<string, unknown>;
+    const [periodo] = periodosPorVir(meta, hojeBrasiliaISO());
+    if (!periodo) {
+      throw new BadRequestException("Não há período de férias por vir nesta programação.");
+    }
+    await this.prisma.solicitacao.update({
+      where: { id: solicitacaoId },
+      data: {
+        metadados: {
+          ...meta,
+          planejamento: {
+            ...(prazo ? { prazoPagamento: prazo } : {}),
+            periodo: chavePrazo(periodo),
+            porNome: autor?.name ?? "RH",
+            em: new Date().toISOString()
+          }
+        } as Prisma.InputJsonValue
+      }
+    });
+    return { ok: true };
   }
 
   async painel(filtros: {
@@ -132,6 +198,12 @@ export class FeriasControleService {
           a.nome.localeCompare(b.nome, "pt-BR")
       );
 
-    return { hoje, marcoInicial: marco, resumo, itens };
+    const visiveis = new Set(itens.map((i) => i.funcionarioId));
+    const programacao = montarProgramacaoFerias(
+      sols.filter((s) => visiveis.has(s.funcionarioId)),
+      hoje
+    );
+
+    return { hoje, marcoInicial: marco, resumo, itens, programacao };
   }
 }

@@ -63,6 +63,12 @@ const MinhasRequisicoesRhPage = lazy(() =>
     default: m.MinhasRequisicoesRhPage
   }))
 );
+const AuditoriaLogsPage = lazy(() =>
+  import("../pages/ponto/AuditoriaPage").then((m) => ({ default: m.AuditoriaLogsPage }))
+);
+const AuditoriaValidacoesPage = lazy(() =>
+  import("../pages/ponto/AuditoriaPage").then((m) => ({ default: m.AuditoriaValidacoesPage }))
+);
 const LogsPage = lazy(() =>
   import("../pages/ponto/LogsPage").then((m) => ({ default: m.LogsPage }))
 );
@@ -121,6 +127,8 @@ export const router = createBrowserRouter([
       { path: "sistema", element: <SistemaSuperAdminPage /> },
       { path: "configuracoes", element: <ConfiguracoesPage /> },
       { path: "auditoria", element: <AuditoriaPage /> },
+      { path: "auditoria/logs", element: <AuditoriaLogsPage /> },
+      { path: "auditoria/validacoes", element: <AuditoriaValidacoesPage /> },
       { path: "dashboard", element: <DashboardConsolidadoPage /> },
       { path: "aprovacoes", element: <AprovacaoGestorPage /> },
       { path: "requisicoes-rh", element: <RequisicaoRhAdminPage /> },

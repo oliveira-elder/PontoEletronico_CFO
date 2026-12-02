@@ -1155,13 +1155,18 @@ export function RegistroPontoPage() {
         if (status?.categoria) setCategoriaFuncional(status.categoria);
         setIsChefeHoje(!!status?.isManager);
         setIsFiscalHoje(!!status?.isFiscal);
+        /* O backend já decide (categoria, chefe, assessor E a exceção "Comissionado registra ponto"):
+           deduzir pela categoria aqui travava o comissionado liberado pelo RH. O fallback por
+           categoria só vale para respostas antigas, sem os indicadores. */
+        const indicadoresDoBackend =
+          status?.semRegistroPonto !== undefined || status?.isentoHoje !== undefined;
         setSemRegistroPontoHoje(
-          !!status?.semRegistroPonto ||
-            !!status?.isentoHoje ||
-            status?.categoria === "ASSESSOR" ||
-            status?.categoria === "ALTA_ADMINISTRACAO" ||
-            !!status?.isManager ||
-            !!status?.isFiscal
+          indicadoresDoBackend
+            ? !!status?.semRegistroPonto || !!status?.isentoHoje
+            : status?.categoria === "ASSESSOR" ||
+                status?.categoria === "ALTA_ADMINISTRACAO" ||
+                !!status?.isManager ||
+                !!status?.isFiscal
         );
         setJanelaJornada({
           inicio: status?.almocoPodeIniciarA || "11:30",

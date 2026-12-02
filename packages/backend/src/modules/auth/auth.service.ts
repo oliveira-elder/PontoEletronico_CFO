@@ -133,6 +133,11 @@ export class AuthService {
       extraRoles.push("RH_AUDITORIA");
     }
 
+    /* Chefe do RH: cadastrado como chefe e lotado no RH. Decide as correções de ponto lançadas pelo RH. */
+    if (isRh && user.funcionario?.isManager === true && !extraRoles.includes("CHEFE_RH")) {
+      extraRoles.push("CHEFE_RH");
+    }
+
     const isSupervisorEstagio = (user.funcionario?.supervisionadosEstagio?.length ?? 0) > 0;
     const isGestorRamais =
       user.funcionario?.isManager === true ||

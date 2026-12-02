@@ -200,7 +200,7 @@ export function VistaApis({
                                 ? r.guardas.join(" → ")
                                 : "nenhuma (rota sem login)"}
                             </div>
-                            {r.statusHttp && (
+                            {!!r.statusHttp && (
                               <div>
                                 <b>Status de sucesso:</b> {r.statusHttp}
                               </div>

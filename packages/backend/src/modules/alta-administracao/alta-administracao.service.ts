@@ -544,7 +544,7 @@ export class AltaAdministracaoService implements OnModuleInit {
       );
       await this.avisarSuperAdmins(
         "Solicitação de entrada sem matrícula",
-        `${ator.nome} registrou a entrada de ${pessoa.nome} (Alta Administração, chamado ${chamado}). Outro Super Administrador deve autorizar ou negar em Sistema → Alta Administração.`,
+        `${ator.nome} registrou a entrada de ${pessoa.nome} (Alta Administração, chamado ${chamado}). Outro Super Administrador deve autorizar ou negar em Start / Super Admin → Alta Administração (sem matrícula).`,
         ator.sub
       );
       const { anexoCaminho, ...resto } = criada;

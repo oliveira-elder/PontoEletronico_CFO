@@ -1,3 +1,4 @@
+import { Cron } from "@nestjs/schedule";
 import { mascararNome, registrarDocumentoEmitido } from "../../utils/documentos-emitidos";
 import { RepLivroService } from "../rep/rep-livro.service";
 import { criarRegistroComMarcacao } from "../rep/registro-ponto.core";
@@ -82,6 +83,12 @@ import {
   aplicarMargemCalculoDiario,
   creditoAlmocoDireitoDoDia
 } from "../../utils/jornada-historico";
+import {
+  aplicarLactante,
+  ROTULO_LACTANTE,
+  vigenciaLactanteDe,
+  type VigenciaLactante
+} from "../../utils/lactante";
 import { enriquecerAfastamentosComSolicitacoes } from "../../utils/atestado-parcial-enrich";
 import {
   classificarTurnoEntrada,
@@ -103,7 +110,7 @@ import {
 } from "../../utils/categoria-jornada";
 import { ensureCategoriaHistorico } from "../../utils/categoria-historico";
 import { cedidoHoje, diaEmCessao, periodosCessao } from "../../utils/cessao-historico";
-import { ehDiaAbonado } from "../../utils/feriado-rotulo";
+import { ehDiaAbonado, rotuloDiaParcial } from "../../utils/feriado-rotulo";
 import { montarDiaNeutro } from "../../utils/dias-neutros";
 import {
   TIPOS_REQUERIMENTO_CADASTRO,
@@ -118,6 +125,8 @@ import {
 import { calcHorasTrabalhadasMinutos } from "../../utils/calc-horas-trabalhadas";
 import { resolverCicloBancoHoras, listarCiclosBancoHoras } from "../../utils/banco-horas-marco";
 import { toleranciaFechamentoDias } from "../../utils/tolerancia-fechamento";
+import { zeragensNoIntervalo, type ZeragemBanco } from "../../utils/banco-horas-zeragem";
+import { diasParaZeragemComSaldo } from "../../utils/banco-horas-alerta";
 import { codigoCienciaGestorExibido } from "../../utils/assinatura-codigo";
 import { exigenciasCicloPresencial } from "../../utils/ciclo-completo-presencial";
 import { cicloCompleto } from "../../utils/ciclo-completo";
@@ -142,7 +151,16 @@ import {
   validarPeriodosFerias,
   type CalendarioFerias
 } from "../../utils/ferias-regras";
-import { prazoDocumento, prazoVencido } from "../../utils/ferias-documentos";
+import { periodosDeFerias, prazoDocumento, prazoVencido } from "../../utils/ferias-documentos";
+import { periodoDoAdiantamento13, resolverAdiantamento13 } from "../../utils/ferias-adiantamento13";
+import {
+  chavePeriodo,
+  herdarPeriodos,
+  historicoDe,
+  iniciadosAlterados,
+  pendentesDe,
+  temPeriodoMutavel
+} from "../../utils/ferias-periodos";
 import { validarDocumentoEnvio } from "../../utils/validar-documento-envio";
 import {
   ordemArquivoRodada,
@@ -150,6 +168,11 @@ import {
   situacaoDaRodada,
   type RodadaFeriasMeta
 } from "../../utils/ferias-rodadas";
+import {
+  NOMES_DIA_SEMANA,
+  diaDaSemanaCivil,
+  normalizarDiasHibrido
+} from "../../utils/modalidade-historico";
 import {
   aplicarRegraHoraExtra,
   carregarContextoHoraExtra,
@@ -456,6 +479,11 @@ export class PontoService implements OnModuleInit {
         jornadaHorasDia: true,
         jornadaPeriodoDesde: true,
         jornadaPeriodoAssociadoEm: true,
+        lactante: true,
+        lactanteInicio: true,
+        lactanteDuracao: true,
+        lactanteDuracaoUnidade: true,
+        lactanteProrrogadoAte: true,
         jornadaPeriodo: {
           select: {
             nome: true,
@@ -476,6 +504,7 @@ export class PontoService implements OnModuleInit {
     const cfg = await this.prisma.configuracaoSistema.findUnique({
       where: { id: "singleton" },
       select: {
+        lactanteMinutosDia: true,
         horaEntrada: true,
         horaSaida: true,
         almocoMinMin: true,
@@ -519,11 +548,43 @@ export class PontoService implements OnModuleInit {
         configuracaoToleranciaEntradaMin: cfg?.toleranciaEntradaMin ?? null,
         configuracaoToleranciaSaidaMin: cfg?.toleranciaSaidaMin ?? null,
         configuracaoToleranciaCalculoMin: cfg?.toleranciaCalculoMin ?? null,
-        configuracaoHoraExtraLimiteAuto: cfg?.horaExtraLimiteAuto ?? null
+        configuracaoHoraExtraLimiteAuto: cfg?.horaExtraLimiteAuto ?? null,
+        configuracaoLactanteMinutosDia: cfg?.lactanteMinutosDia ?? null
       }),
       atestadoTempoRetornoMin: cfgSolicitacoes.atestadoTempoRetornoMin,
       atestadoTempoIdaMin: cfgSolicitacoes.atestadoTempoIdaMin
     };
+  }
+
+  /** Vigência do benefício da lactante (null se a funcionária não tem). */
+  private async getVigenciaLactante(funcionarioId: string): Promise<VigenciaLactante | null> {
+    const f = await this.prisma.funcionario.findUnique({
+      where: { id: funcionarioId },
+      select: {
+        lactante: true,
+        lactanteInicio: true,
+        lactanteDuracao: true,
+        lactanteDuracaoUnidade: true,
+        lactanteProrrogadoAte: true
+      }
+    });
+    if (!f?.lactante) return null;
+    const cfg = await this.prisma.configuracaoSistema.findUnique({
+      where: { id: "singleton" },
+      select: { lactanteMinutosDia: true }
+    });
+    return vigenciaLactanteDe(
+      {
+        lactante: f.lactante,
+        lactanteInicio: f.lactanteInicio ? dataCivilISO(f.lactanteInicio) : null,
+        lactanteDuracao: f.lactanteDuracao,
+        lactanteDuracaoUnidade: f.lactanteDuracaoUnidade,
+        lactanteProrrogadoAte: f.lactanteProrrogadoAte
+          ? dataCivilISO(f.lactanteProrrogadoAte)
+          : null
+      },
+      cfg?.lactanteMinutosDia
+    );
   }
 
   private jornadaDiariaParaDia(
@@ -970,6 +1031,16 @@ export class PontoService implements OnModuleInit {
       );
     }
 
+    /* Lactante (CLT art. 396): a jornada prevista de hoje já sai reduzida. */
+    const vigenciaLactante = await this.getVigenciaLactante(func.id);
+    const lactanteHoje = aplicarLactante({
+      dia: hojeIso,
+      saldoSemMin: 0,
+      jornadaMin: jornadaMinutos,
+      vigencia: vigenciaLactante
+    });
+    if (lactanteHoje.ativo) jornadaMinutos = lactanteHoje.jornadaEsperadaMin;
+
     const entradaHoje = registros.find((r) => r.tipo === "ENTRADA");
     const obsTurno = entradaHoje ? observacaoTurnoSemIntervalo(entradaHoje.observacoes) : undefined;
     const obsForcaSemIntervalo = entradaHoje
@@ -1028,7 +1099,10 @@ export class PontoService implements OnModuleInit {
       /* Em casa, a Saída só é aceita depois do intervalo (aviso na tela; o bloqueio é no registro). */
       saidaExigeIntervalo:
         fase === "MANHA" &&
-        (func.modoHomeOffice || func.modoHibridoLocal) &&
+        (func.modoHomeOffice ||
+          (func.modoHibridoLocal &&
+            (func.hibridoDias.length === 0 ||
+              func.hibridoDias.includes(diaDaSemanaCivil(hojeIso))))) &&
         this.cicloCompletoAtivoEm(
           (
             await this.prisma.configuracaoSistema.findUnique({
@@ -1046,6 +1120,11 @@ export class PontoService implements OnModuleInit {
       isentoHoje,
       modoHomeOffice: func.modoHomeOffice,
       modoHibridoLocal: func.modoHibridoLocal,
+      hibridoDias: func.modoHibridoLocal ? normalizarDiasHibrido(func.hibridoDias) : [],
+      hibridoEmCasaHoje:
+        !!func.modoHomeOffice ||
+        (func.modoHibridoLocal &&
+          (func.hibridoDias.length === 0 || func.hibridoDias.includes(diaDaSemanaCivil(hojeIso)))),
       semIntervalo,
       turno:
         obsTurno?.turno ??
@@ -1521,7 +1600,7 @@ export class PontoService implements OnModuleInit {
               ? `até ${feriadoBloq.marcoHorario}`
               : `a partir de ${feriadoBloq.marcoHorario}`;
           throw new BadRequestException(
-            `Registro de ponto bloqueado: feriado ${periodo} (${feriadoBloq.nome ?? ""}). Entre em contato com o RH se precisar registrar.`
+            `Registro de ponto bloqueado: ${feriadoBloq.abonoParcial ? "abono do RH" : "feriado"} ${periodo} (${feriadoBloq.nome ?? ""}). Entre em contato com o RH se precisar registrar.`
           );
         }
       } else if (feriadoBloq.abono) {
@@ -1635,7 +1714,16 @@ export class PontoService implements OnModuleInit {
 
       if (dentroResidencial) {
         /* 1. Dentro do raio residencial → registro remoto */
-        if (dto.tipo === "ENTRADA" && func.modoHibridoLocal && !func.modoHomeOffice) {
+        const diasHibrido = normalizarDiasHibrido(func.hibridoDias);
+        if (func.modoHibridoLocal && !func.modoHomeOffice && diasHibrido.length > 0) {
+          /* Híbrido com dias definidos: em casa só nos dias marcados (nos demais, no CFO). */
+          if (!diasHibrido.includes(diaDaSemanaCivil(hojeIso))) {
+            throw new BadRequestException(
+              `Hoje (${NOMES_DIA_SEMANA[diaDaSemanaCivil(hojeIso)]}) não é um dia de home office do seu regime híbrido ` +
+                `(${diasHibrido.map((d) => NOMES_DIA_SEMANA[d]).join(", ")}). Dirija-se ao CFO para registrar o ponto presencialmente.`
+            );
+          }
+        } else if (dto.tipo === "ENTRADA" && func.modoHibridoLocal && !func.modoHomeOffice) {
           const sysHibrido = await this.prisma.configuracaoSistema.findUnique({
             where: { id: "singleton" },
             select: { hibridoMaxDiasSemana: true }
@@ -2239,6 +2327,7 @@ export class PontoService implements OnModuleInit {
     let saldoMesBanco = 0;
     let saldoAcumuladoMes = 0;
     let saldoAcumuladoMesAnterior = 0;
+    let zeragensMes: ZeragemBanco[] = [];
 
     if (precisaBanco) {
       /* Banco do mês, no ciclo em que o mês está (também para meses de ciclos anteriores). */
@@ -2271,6 +2360,7 @@ export class PontoService implements OnModuleInit {
       saldoMesBanco = bancoMes.reduce((s, d) => s + d.saldoDiaMinutos, 0);
       saldoAcumuladoMes = banco.saldoFinalMinutos;
       saldoAcumuladoMesAnterior = banco.saldoAntesMinutos;
+      zeragensMes = banco.zeragens;
     }
 
     /* Dias em casa (apurados uma vez; o presencial os exclui). */
@@ -2294,6 +2384,7 @@ export class PontoService implements OnModuleInit {
       saldoMesBanco: exporBancoHoras ? saldoMesBanco : 0,
       saldoAcumuladoMes: exporBancoHoras ? saldoAcumuladoMes : 0,
       saldoAcumuladoMesAnterior: exporBancoHoras ? saldoAcumuladoMesAnterior : 0,
+      zeragensMes: exporBancoHoras ? zeragensMes : [],
       ocultarBancoHoras,
       registros,
       afastamentos: afastamentos.map((a) => ({
@@ -2478,7 +2569,15 @@ export class PontoService implements OnModuleInit {
       else if (i === 0) saldoFinalMinutos = saldoAntesMinutos;
     });
     dias.sort((a, b) => a.data.localeCompare(b.data));
-    return { dias, saldoAntesMinutos, saldoFinalMinutos };
+    const zeragens = zeragensNoIntervalo(
+      ciclos.map((c, i) => ({
+        inicio: c.inicio,
+        saldoFinalMinutos: detalhes[i].saldoAtualMinutos
+      })),
+      inicioIso,
+      fimIso
+    );
+    return { dias, saldoAntesMinutos, saldoFinalMinutos, zeragens };
   }
 
   /** Calcula o saldo do banco de horas do ciclo atual, iterando todos os dias
@@ -2647,6 +2746,7 @@ export class PontoService implements OnModuleInit {
         dataCivilISO(f.data),
         {
           nome: f.nome,
+          tipo: f.tipo,
           abono: ehDiaAbonado(f),
           marcoHorario: f.marcoHorario,
           marcoLado: f.marcoLado
@@ -2870,7 +2970,7 @@ export class PontoService implements OnModuleInit {
               jornada.toleranciaCalculoMin
             );
             jornadaDia = jornadaMandatoria;
-            obs = `Feriado parcial: ${feriadoDia.nome} (${feriadoDia.marcoLado === "ANTES" ? "até" : "após"} ${feriadoDia.marcoHorario})`;
+            obs = rotuloDiaParcial(feriadoDia);
           } else if (regsDodia.length > 0) {
             // Feriado dia todo trabalhado: aplica multiplicador, jornadaMin = 0
             saldoDiaMinutos = Math.round((horasTrabalhadasMinutos * feriadoPct) / 100);
@@ -2901,6 +3001,22 @@ export class PontoService implements OnModuleInit {
           });
           jornadaDia = jornadaDiaMin;
           obs = undefined;
+        }
+
+        /* Lactante (CLT art. 396): reduz a jornada do dia e perdoa só déficit — nunca vira hora
+           extra. Vem ANTES da regra de hora extra (que creditaria o excedente). */
+        const lact = aplicarLactante({
+          dia: dataAtual,
+          saldoSemMin: saldoDiaMinutos,
+          jornadaMin: jornadaDia,
+          vigencia: jornadaCtx.lactante
+        });
+        if (lact.ativo) {
+          saldoDiaMinutos = lact.saldoMin;
+          jornadaDia = lact.jornadaEsperadaMin;
+          obs = `${obs ? `${obs} · ` : ""}${ROTULO_LACTANTE}${
+            lact.perdoadoMin > 0 ? `: ${lact.perdoadoMin} min perdoados` : ""
+          }`;
         }
 
         /* Feriado trabalhado (jornada 0, multiplicador): só corta se a HE foi rejeitada. */
@@ -3013,6 +3129,48 @@ export class PontoService implements OnModuleInit {
       tipoFlexibilidade: jornada.tipoFlexibilidade,
       dias
     };
+  }
+
+  /**
+   * Alerta de banco de horas vencendo (1º de cada mês, 05:10 Brasília): quem tem saldo POSITIVO no ciclo
+   * atual e a próxima zeragem (data-marco + tolerância do fechamento) cai nos próximos 31 dias. O saldo
+   * e a data são os do ciclo em curso, os mesmos da página Banco de Horas.
+   */
+  @Cron("10 8 1 * *")
+  async alertarBancoHorasVencendo() {
+    const hojeIso = hojeBrasiliaISO();
+    const funcionarios = await this.prisma.funcionario.findMany({
+      where: { ativo: true, user: { externalId: { not: "" } } },
+      select: { id: true, categoria: true }
+    });
+    let avisados = 0;
+    for (const f of funcionarios) {
+      if (categoriaSemVisibilidadeBancoHoras(f.categoria)) continue;
+      try {
+        const banco = await this.calcularBancoHorasAdmin(f.id);
+        const zeragem = banco.proximaZeragem;
+        if (!zeragem) continue;
+        const dias = diasParaZeragemComSaldo(banco.saldoAtualMinutos, zeragem, hojeIso);
+        if (dias === null) continue;
+        const dest = await this.notificacaoService.getFuncionarioDestinatario(f.id);
+        if (!dest) continue;
+        const h = Math.floor(banco.saldoAtualMinutos / 60);
+        const m = banco.saldoAtualMinutos % 60;
+        const saldo = `${h}h${String(m).padStart(2, "0")}min`;
+        await this.notificacaoService.dispararEvento(
+          "BANCO_HORAS_VENCIMENTO",
+          `Banco de horas — saldo de ${saldo} será zerado em ${fmtDataBr(zeragem)}`,
+          `Seu saldo atual de banco de horas é de ${saldo}. O ciclo atual termina e o saldo é zerado ` +
+            `na próxima zeragem, em ${fmtDataBr(zeragem)} (daqui a ${dias} dia${dias > 1 ? "s" : ""}). ` +
+            "Utilize o saldo antes dessa data.",
+          [dest]
+        );
+        avisados++;
+      } catch (e) {
+        this.logger.error(`Alerta de banco de horas falhou para o funcionário ${f.id}: ${e}`);
+      }
+    }
+    this.logger.log(`Alerta de banco de horas vencendo: ${avisados} funcionário(s) avisado(s).`);
   }
 
   /* ─── Solicitações ─── */
@@ -3190,6 +3348,8 @@ export class PontoService implements OnModuleInit {
     opcoes?: {
       /** RH abrindo o pedido em nome do funcionário (mesmo fluxo; fica marcado). */
       origemRh?: { userId: string | null; nome: string; dispensar: boolean; justificativa: string };
+      /** Registro de demanda legada já aprovada: não avisa o chefe nem o RH (a aprovação é imediata). */
+      jaAprovada?: boolean;
     }
   ) {
     const func = await this.getFuncionario(keycloakSub);
@@ -3233,7 +3393,52 @@ export class PontoService implements OnModuleInit {
        confere o disponível e a validade e grava a alocação (reserva) no pedido. */
     let usaCreditoBanco = false;
     let usaCotaAbono = false;
+    /* Abono Parcial: abate do saldo POSITIVO do próprio banco (só com a config de abono livre ligada).
+       Aqui só valida e reserva; o débito no banco ocorre quando o RH aprova (auditoria.service). */
+    let usaAbonoParcial = false;
     if (body.tipo === "ABONO") {
+      const metaPedido = body.metadados as Record<string, unknown> | undefined;
+      const pediuParcial = metaPedido?.usarAbonoParcial === true;
+      if (metaPedido) {
+        delete metaPedido.usarAbonoParcial;
+        delete metaPedido.abonoParcial;
+      }
+      if (pediuParcial) {
+        if (metaPedido?.usarCotaAbono === true) {
+          throw new BadRequestException(
+            "Escolha apenas um tipo de abono: Abono, Abono Parcial ou cota do acordo coletivo."
+          );
+        }
+        delete metaPedido?.usarCreditoBanco;
+        delete metaPedido?.creditoBanco;
+        const disp = await this.getAbonoParcialDisponivel(func);
+        if (!disp.disponivel) {
+          throw new BadRequestException(
+            "O Abono Parcial não está disponível: exige a opção de abono livre ligada e saldo positivo no banco de horas."
+          );
+        }
+        const calc = await this.consumoDoAbono(func.id, body.metadados);
+        if (calc.minutosTotal <= 0) {
+          throw new BadRequestException(
+            "Os dias escolhidos não consomem tempo (fim de semana ou feriado). Escolha dias úteis."
+          );
+        }
+        if (calc.minutosTotal > disp.saldoPositivoMinutos) {
+          throw new BadRequestException(
+            `O Abono Parcial consome ${fmtHoraMin(calc.minutosTotal)}, mas o seu saldo positivo livre é de ${fmtHoraMin(disp.saldoPositivoMinutos)}.`
+          );
+        }
+        usaAbonoParcial = true;
+        body.metadados = {
+          ...body.metadados,
+          abonoParcial: {
+            minutosTotal: calc.minutosTotal,
+            dias: calc.dias.filter((d) => d.minutos > 0)
+          }
+        };
+      }
+    }
+    if (body.tipo === "ABONO" && !usaAbonoParcial) {
       const pediuCota =
         (body.metadados as Record<string, unknown> | undefined)?.usarCotaAbono === true;
       if (body.metadados) {
@@ -3247,7 +3452,7 @@ export class PontoService implements OnModuleInit {
         body.metadados = { ...body.metadados, cotaAbono: { dias } };
       }
     }
-    if (body.tipo === "ABONO" && !usaCotaAbono) {
+    if (body.tipo === "ABONO" && !usaCotaAbono && !usaAbonoParcial) {
       const pediuCredito =
         (body.metadados as Record<string, unknown> | undefined)?.usarCreditoBanco === true;
       if (body.metadados) {
@@ -3295,13 +3500,74 @@ export class PontoService implements OnModuleInit {
       }
     });
 
+    /* Férias: o reagendamento vale sobre férias aprovadas OU ainda em análise (ex.: programadas pelo
+       RH aguardando documentos); a original só é cancelada quando o reagendamento for aprovado. */
+    const originalFerias =
+      alteracaoDeId && body.tipo === "FERIAS"
+        ? await this.prisma.solicitacao.findFirst({
+            where: {
+              id: alteracaoDeId,
+              funcionarioId: func.id,
+              tipo: "FERIAS",
+              status: {
+                in: [
+                  "APROVADA",
+                  "PENDENTE",
+                  "AGUARDANDO_RH",
+                  "AGUARDANDO_DOCUMENTO_FUNCIONARIO",
+                  "AGUARDANDO_GESTOR_RH"
+                ]
+              }
+            },
+            select: { id: true, metadados: true }
+          })
+        : null;
+    if (originalFerias) {
+      const jaPedido = await this.prisma.solicitacao.findFirst({
+        where: {
+          funcionarioId: func.id,
+          tipo: "FERIAS",
+          status: {
+            in: [
+              "PENDENTE",
+              "AGUARDANDO_RH",
+              "AGUARDANDO_DOCUMENTO_FUNCIONARIO",
+              "AGUARDANDO_GESTOR_RH"
+            ]
+          },
+          metadados: { path: ["alteracaoDeId"], equals: originalFerias.id }
+        },
+        select: { id: true }
+      });
+      if (jaPedido) {
+        throw new BadRequestException(
+          "Já existe um pedido de reagendamento em análise para estas férias. Aguarde a conclusão."
+        );
+      }
+    }
+
     // Se for uma alteração, valida que a solicitação original existe e pertence ao funcionário
     if (alteracaoDeId) {
-      const original = aprovadas.find((s) => s.id === alteracaoDeId);
+      const original = originalFerias ?? aprovadas.find((s) => s.id === alteracaoDeId);
       if (!original) {
         throw new BadRequestException(
           "A solicitação de férias original a ser alterada não foi encontrada ou não está aprovada."
         );
+      }
+      /* Férias: o funcionário só REAGENDA o que não começou. Iniciados são intocáveis. */
+      if (body.tipo === "FERIAS") {
+        const novosDados = this.reagendamentoDoFuncionario(
+          (original.metadados ?? {}) as Record<string, unknown>,
+          (body.metadados ?? {}) as Record<string, unknown>,
+          alteracaoDeId,
+          (
+            await this.prisma.user.findUnique({
+              where: { id: func.userId },
+              select: { name: true }
+            })
+          )?.name ?? "Funcionário"
+        );
+        body.metadados = novosDados;
       }
     }
 
@@ -3523,12 +3789,38 @@ export class PontoService implements OnModuleInit {
       if (aviso) metadados = { ...metadados, avisoInterjornada: aviso };
     }
 
-    /* Adiantamento da 1ª parcela do 13º (Lei 4.749): só booleano; ausente = "não informado". */
-    if (body.tipo === "FERIAS" && body.metadados && "adiantamento13" in body.metadados) {
-      const v = body.metadados.adiantamento13;
-      const { adiantamento13: _descartado, ...resto } = body.metadados as Record<string, unknown>;
-      void _descartado;
-      body.metadados = v === true || v === false ? { ...resto, adiantamento13: v } : resto;
+    /* Adiantamento da 1ª parcela do 13º (Lei 4.749): por período, em um só deles e dentro da janela
+       de 01/01 a 21/05; ausente = "não informado". */
+    if (
+      body.tipo === "FERIAS" &&
+      body.metadados &&
+      ("adiantamento13" in body.metadados || "adiantamento13Periodo" in body.metadados)
+    ) {
+      const m = body.metadados as Record<string, unknown>;
+      const { adiantamento13: v, adiantamento13Periodo: pd, ...resto } = m;
+      if (func.categoria === "ESTAGIARIO") {
+        body.metadados = resto;
+      } else {
+        const r = resolverAdiantamento13({
+          /* Reagendamento de registro antigo ("Sim" geral, sem período): mantém como está. */
+          adiantamento13: alteracaoDeId && v === true ? undefined : v,
+          periodo: pd,
+          periodos: (Array.isArray(m.periodos)
+            ? (m.periodos as Array<{ dataInicio?: string; dataFim?: string }>)
+            : []
+          ).map((p) => ({
+            inicio: dataCivilPeriodo(String(p.dataInicio ?? "")),
+            fim: dataCivilPeriodo(String(p.dataFim ?? ""))
+          })),
+          paraCivil: (s) => (s.length > 10 ? dataCivilPeriodo(s) : s)
+        });
+        if (r.erro) throw new BadRequestException(r.erro);
+        body.metadados = {
+          ...resto,
+          ...(alteracaoDeId && v === true ? { adiantamento13: true } : {}),
+          ...r.campos
+        };
+      }
       metadados = body.metadados;
     }
 
@@ -3617,7 +3909,7 @@ export class PontoService implements OnModuleInit {
          antecedência e vedação (só os novos ou mudados). */
       let novos: Set<number> | undefined;
       if (alteracaoDeId) {
-        const original = aprovadas.find((s) => s.id === alteracaoDeId);
+        const original = originalFerias ?? aprovadas.find((s) => s.id === alteracaoDeId);
         const metaOrig = (original?.metadados ?? {}) as Record<string, unknown>;
         const mantidos = new Set(
           (Array.isArray(metaOrig.periodos)
@@ -3683,7 +3975,11 @@ export class PontoService implements OnModuleInit {
               liberaEm,
               novos
             });
-      if (errosFerias.length) throw new BadRequestException(errosFerias.join(" "));
+      /* Com dias ainda a reagendar, o período grande pode ser justamente o que falta. */
+      const errosVigentes = pendentesDe(meta).length
+        ? errosFerias.filter((e) => !e.startsWith("Ao menos um período"))
+        : errosFerias;
+      if (errosVigentes.length) throw new BadRequestException(errosVigentes.join(" "));
     }
 
     if (body.tipo === "ATESTADO") {
@@ -3707,12 +4003,18 @@ export class PontoService implements OnModuleInit {
 
     if (body.tipo === "DOCUMENTO_VIA_CHEFE") {
       /* Exclusiva de quem está em home office (o RH, ao abrir em nome do funcionário, pode dispensar). */
-      if (!func.modoHomeOffice && !dispensar) {
+      /* Híbrido: vale nos dias de casa (mesma regra do home office). */
+      const emCasaHoje =
+        !!func.modoHomeOffice ||
+        (!!func.modoHibridoLocal &&
+          func.hibridoDias.length > 0 &&
+          func.hibridoDias.includes(diaDaSemanaCivil(hojeBrasiliaISO())));
+      if (!emCasaHoje && !dispensar) {
         throw new BadRequestException(
-          "O Envio de Documento - Home Office é exclusivo para quem trabalha em home office."
+          "O Envio de Documento - Home Office é exclusivo para quem trabalha em home office (ou, no híbrido, nos dias de casa)."
         );
       }
-      if (!func.modoHomeOffice) dispensasUsadas.push("Funcionário fora do home office");
+      if (!emCasaHoje) dispensasUsadas.push("Funcionário fora do home office");
       const solCfg = await this.prisma.configuracaoSolicitacoes.findUnique({
         where: { id: "singleton" },
         select: { tipoAtivoDocumentoViaChefe: true }
@@ -3818,7 +4120,10 @@ export class PontoService implements OnModuleInit {
         dataFim: body.dataFim ? new Date(body.dataFim) : null,
         descricao: body.descricao,
         apenasInformativo:
-          (funcionarioSemRegistroPonto(func) && !usaCreditoBanco && !usaCotaAbono) ||
+          (funcionarioSemRegistroPonto(func) &&
+            !usaCreditoBanco &&
+            !usaCotaAbono &&
+            !usaAbonoParcial) ||
           vaiDiretoAoRh ||
           viaChefe,
         status: vaiDiretoAoRh ? "AGUARDANDO_RH" : "PENDENTE",
@@ -3827,6 +4132,9 @@ export class PontoService implements OnModuleInit {
       include: { funcionario: { include: { user: { select: { name: true } } } } }
     });
 
+    if (opcoes?.jaAprovada) {
+      return solicitacao;
+    }
     if (vaiDiretoAoRh) {
       this.notificarEnvioDocumentoRh(solicitacao).catch((e) =>
         this.logger.error(`Falha ao notificar ENVIO_DOCUMENTO_RH: ${e}`)
@@ -3848,7 +4156,44 @@ export class PontoService implements OnModuleInit {
   /** Tempo liberado pelo RH que o funcionário ainda pode usar em abono. */
   async getCreditoBanco(keycloakSub: string) {
     const func = await this.getFuncionario(keycloakSub);
-    return this.getCreditoBancoPorFuncionario(func.id);
+    const base = await this.getCreditoBancoPorFuncionario(func.id);
+    return { ...base, abonoParcial: await this.getAbonoParcialDisponivel(func) };
+  }
+
+  /**
+   * Abono Parcial: disponível com a config de abono livre ligada e saldo positivo no banco
+   * (descontadas as reservas de outros pedidos ainda em análise). Sem banco de horas, não há.
+   */
+  private async getAbonoParcialDisponivel(func: {
+    id: string;
+    categoria: string;
+    isManager?: boolean | null;
+    isFiscal?: boolean | null;
+    registroPontoObrigatorio?: boolean | null;
+  }): Promise<{ disponivel: boolean; saldoPositivoMinutos: number }> {
+    const nao = { disponivel: false, saldoPositivoMinutos: 0 };
+    const cfg = await this.configSolicitacoesService.getConfig();
+    if (!cfg.abonoAlemLimiteLiberadoRh) return nao;
+    if (funcionarioSemRegistroPonto(func) || categoriaSemVisibilidadeBancoHoras(func.categoria)) {
+      return nao;
+    }
+    const { saldoAtualMinutos } = await this.calcularBancoHorasAdmin(func.id);
+    const emAnalise = await this.prisma.solicitacao.findMany({
+      where: {
+        funcionarioId: func.id,
+        tipo: "ABONO",
+        status: { in: ["PENDENTE", "AGUARDANDO_RH"] }
+      },
+      select: { metadados: true }
+    });
+    const reservado = emAnalise.reduce((t, x) => {
+      const ap = (x.metadados as Record<string, unknown> | null)?.abonoParcial as
+        | { minutosTotal?: number }
+        | undefined;
+      return t + Number(ap?.minutosTotal ?? 0);
+    }, 0);
+    const livre = Math.max(0, saldoAtualMinutos - reservado);
+    return { disponivel: livre > 0, saldoPositivoMinutos: livre };
   }
 
   private async getCreditoBancoPorFuncionario(funcionarioId: string) {
@@ -4417,6 +4762,77 @@ export class PontoService implements OnModuleInit {
     });
   }
 
+  /**
+   * Reagendamento pedido pelo funcionário: confere que só mudam períodos não iniciados (ou dias a
+   * reagendar), que os dias são preservados, e monta os metadados da nova solicitação herdando
+   * documentos, dispensas e histórico dos períodos inalterados.
+   */
+  private reagendamentoDoFuncionario(
+    metaOriginal: Record<string, unknown>,
+    metaPedido: Record<string, unknown>,
+    alteracaoDeId: string,
+    nome: string
+  ): Record<string, unknown> {
+    const hoje = hojeBrasiliaISO();
+    if (!temPeriodoMutavel(metaOriginal, hoje)) {
+      throw new BadRequestException(
+        "Todos os períodos destas férias já foram usufruídos ou estão em andamento: não há o que reagendar."
+      );
+    }
+    const novos = periodosDeFerias(metaPedido).map(({ inicio, fim }) => ({ inicio, fim }));
+    if (iniciadosAlterados(metaOriginal, novos, hoje).length) {
+      throw new BadRequestException("Período já iniciado ou usufruído não pode ser alterado.");
+    }
+    const antigos = periodosDeFerias(metaOriginal).map(({ inicio, fim }) => ({ inicio, fim }));
+    const chaves = new Set(antigos.map(chavePeriodo));
+    const chavesNovas = new Set(novos.map(chavePeriodo));
+    const incluidos = novos.filter((p) => !chaves.has(chavePeriodo(p)));
+    const removidos = antigos.filter((p) => !chavesNovas.has(chavePeriodo(p)));
+    if (!incluidos.length) {
+      throw new BadRequestException("Informe a nova data do período a reagendar.");
+    }
+    if (incluidos.some((p) => p.inicio <= hoje)) {
+      throw new BadRequestException("O novo período deve começar depois de hoje.");
+    }
+    const pendentes = pendentesDe(metaOriginal);
+    const reagendarId = String(metaPedido.reagendarPendenteId ?? "");
+    const pendente = reagendarId ? pendentes.find((p) => p.id === reagendarId) : undefined;
+    if (reagendarId && !pendente) {
+      throw new BadRequestException("Não há dias a reagendar com esta identificação.");
+    }
+    const soma = (ps: Array<{ inicio: string; fim: string }>) =>
+      ps.reduce((s, p) => s + diasCorridos(p.inicio, p.fim), 0);
+    const esperado = soma(antigos) + (pendente?.dias ?? 0);
+    if (soma(novos) !== esperado) {
+      throw new BadRequestException(
+        `A quantidade de dias não muda no reagendamento: os períodos devem somar ${esperado} dias (informado: ${soma(novos)}).`
+      );
+    }
+    const r = herdarPeriodos(metaOriginal, novos, hoje);
+    /* Adiantamento do 13º: o período marcado no pedido (já validado) vale; sem marca, segue o que
+       a programação anterior tinha, se o período continua o mesmo. */
+    const marcado = periodoDoAdiantamento13(metaPedido);
+    return {
+      ...r.meta,
+      ...(marcado ? { adiantamento13: true, adiantamento13Periodo: marcado } : {}),
+      alteracaoDeId,
+      periodosPendentes: pendentes.filter((p) => p !== pendente),
+      historicoPeriodos: [
+        ...historicoDe(metaOriginal),
+        {
+          em: new Date().toISOString(),
+          porNome: nome,
+          papel: "FUNCIONARIO",
+          acao: pendente ? "REAGENDADO" : "ALTERADO",
+          antes: pendente ? [pendente.periodo] : removidos,
+          depois: incluidos,
+          comFluxo: true,
+          documentosArquivados: r.documentosArquivados
+        }
+      ]
+    };
+  }
+
   /** Solicitação de férias do funcionário aguardando a assinatura dos documentos do RH. */
   private async feriasAguardandoAssinatura(keycloakSub: string, id: string) {
     const func = await this.getFuncionario(keycloakSub);
@@ -4622,7 +5038,7 @@ export class PontoService implements OnModuleInit {
       `Documento de férias rejeitado — ${nome}`,
       `${nome} rejeitou o documento "${doc.rotulo ?? doc.tipo}".\n\n` +
         `Justificativa: ${justificativa}\n\n` +
-        "Corrija e reenvie o documento em Auditoria → Funcionário → Férias (ou em Aprovações, etapa RH)."
+        "Corrija e reenvie o documento em Auditoria → Funcionários → Ver detalhes → Férias (ou em Aprovações → Férias)."
     );
     return atualizada;
   }
@@ -4767,7 +5183,7 @@ export class PontoService implements OnModuleInit {
       `Documento do ${ordem}º período de férias rejeitado — ${nome}`,
       `${nome} rejeitou o documento "${doc.rotulo ?? doc.tipo}" do ${ordem}º período.\n\n` +
         `Justificativa: ${justificativa}\n\n` +
-        "Corrija e reenvie os documentos em Aprovações → Rodadas de férias."
+        "Corrija e reenvie os documentos em Aprovações → Férias."
     );
     return atualizada;
   }

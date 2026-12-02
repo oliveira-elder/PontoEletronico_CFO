@@ -403,7 +403,7 @@ export class DocumentacaoConteudoService {
       `**Autor:** ${a.autor}  `,
       `**Data de entrega:** ${a.dataEntrega}  `,
       `**Local de desenvolvimento:** ${a.local}  `,
-      `**Gerente responsável:** ${a.gerenteResponsavel}  `,
+      `**Chefe responsável:** ${a.gerenteResponsavel}  `,
       `**Solicitação de desenvolvimento:** ${a.solicitacao}\n`,
       "## Revisões\n",
       "| Versão | Tipo | Desenvolvedor | Revisor | Data | Comentário | Situação |\n|---|---|---|---|---|---|---|",

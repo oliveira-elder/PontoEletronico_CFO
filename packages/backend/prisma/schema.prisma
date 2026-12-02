@@ -535,6 +535,13 @@ model ConfiguracaoSistema {
   intervaloCurtoAcimaDeMin        Int       @default(240)
   /// Tempo mínimo (min) do intervalo curto (CLT art. 71: 15 min).
   intervaloCurtoMinMin            Int       @default(15)
+  /// Lactante (CLT art. 396): minutos/dia perdoados (2 descansos de 30 min = 60). Vale no cálculo.
+  lactanteMinutosDia              Int       @default(60)
+  /// Lactante: duração e início padrão SUGERIDOS no cadastro (a lei não fixa; vale o informado por funcionária).
+  lactanteDuracaoPadrao           Int       @default(6)
+  lactanteDuracaoUnidadePadrao    String    @default("MESES")
+  /// "NASCIMENTO" = início sugerido igual ao nascimento do filho; "MANUAL" = em branco.
+  lactanteInicioPadrao            String    @default("NASCIMENTO")
   /// 1º dia do mês de go-live (Start do sistema). Null = ainda em fase de teste.
   dataInicioProducao              DateTime? @db.Date
   updatedAt                       DateTime  @updatedAt
@@ -767,6 +774,8 @@ model Funcionario {
   jornadaPeriodoAssociadoEm          DateTime?
   modoHomeOffice                     Boolean                          @default(false)
   modoHibridoLocal                   Boolean                          @default(false)
+  /// Híbrido: dias da semana (0=dom … 6=sáb) em que trabalha em casa. Vazio = regra antiga (só o limite semanal).
+  hibridoDias                        Int[]                            @default([])
   categoria                          CategoriaFuncional               @default(CONCURSADO)
   /// Só para categoria ALTA_ADMINISTRACAO.
   subcategoria                       SubcategoriaAltaAdministracao?
@@ -836,6 +845,20 @@ model Funcionario {
   /// Override manual de "Registro de ponto" (select, mesmo padrão de UX da Jornada).
   /// null = usa a sugestão automática (categoria/isManager/isFiscal); preenchido = override do RH.
   registroPontoObrigatorio Boolean?
+  /// Exceção do Comissionado ("registra ponto") por período. O boolean acima guarda o que vale hoje;
+  /// estas datas guardam o agendamento (job diário liga/desliga no início/fim).
+  registroPontoInicio      DateTime?      @db.Date
+  registroPontoFim         DateTime?      @db.Date
+
+  // ── Lactante (CLT art. 396): início e duração são informados por funcionária ─
+  lactante                Boolean   @default(false)
+  lactanteNascimentoFilho DateTime? @db.Date
+  lactanteInicio          DateTime? @db.Date
+  lactanteDuracao         Int?
+  /// "MESES" | "DIAS"
+  lactanteDuracaoUnidade  String?
+  /// Prorrogação (§1º): data final dilatada, posterior ao fim calculado.
+  lactanteProrrogadoAte   DateTime? @db.Date
 
   // ── Cargo e Lotação (Fase 1: valor atual; Fase 2: histórico versionado) ─
   cargoData      DateTime? @db.Date
@@ -1453,6 +1476,8 @@ model FuncionarioModalidadeHistorico {
   desde         DateTime    @db.Date
   homeOffice    Boolean     @default(false)
   hibrido       Boolean     @default(false)
+  /// Híbrido: dias da semana (0=dom … 6=sáb) em casa nesta vigência. Vazio = regra antiga.
+  hibridoDias   Int[]       @default([])
   createdAt     DateTime    @default(now())
   funcionario   Funcionario @relation(fields: [funcionarioId], references: [id], onDelete: Cascade)
 

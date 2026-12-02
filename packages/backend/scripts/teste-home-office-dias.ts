@@ -70,8 +70,8 @@ const prisma = new Proxy(
     d("2026-11-30")
   );
   ok(
-    "PDF: híbrido que bateu em casa (04/11) recebe o rótulo Híbrido",
-    rot2["2026-11-04"] === "Híbrido"
+    "PDF: híbrido que bateu em casa (04/11) recebe o rótulo Híbrido - Home Office",
+    rot2["2026-11-04"] === "Híbrido - Home Office"
   );
   ok(
     "PDF: dia misto (05/11) e presencial (06/11) sem rótulo",
