@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   Post,
+  Query,
   Request,
   UseGuards,
   ForbiddenException,
@@ -84,6 +85,13 @@ export class SistemaController {
     return this.sistema.getStartStatus();
   }
 
+  @Get("start/impacto")
+  async impacto(@Request() req: AuthRequest, @Query("mes") mes?: string) {
+    assertSuperAdmin(req);
+    if (!mes) throw new BadRequestException("Informe o mês (AAAA-MM).");
+    return this.sistema.impactoStart(mes);
+  }
+
   @Get("start/pendencias")
   async pendencias(@Request() req: AuthRequest) {
     const userId = await this.resolveLocalUserId(req);
@@ -105,20 +113,26 @@ export class SistemaController {
   async aprovarGerti(
     @Request() req: AuthRequest,
     @Param("id") id: string,
-    @Body() body: { observacao?: string }
+    @Body() body: { observacao?: string; confirmacao?: string }
   ) {
     const atorId = await this.resolveLocalUserId(req);
-    return this.sistema.aprovarGerti(atorId, id, body?.observacao);
+    return this.sistema.aprovarGerti(atorId, id, body?.observacao, body?.confirmacao);
+  }
+
+  @Post("start/:id/cancelar")
+  async cancelar(@Request() req: AuthRequest, @Param("id") id: string) {
+    const atorId = await this.resolveLocalUserId(req);
+    return this.sistema.cancelarStart(atorId, id);
   }
 
   @Post("start/:id/aprovar-rh")
   async aprovarRh(
     @Request() req: AuthRequest,
     @Param("id") id: string,
-    @Body() body: { observacao?: string }
+    @Body() body: { observacao?: string; confirmacao?: string }
   ) {
     const atorId = await this.resolveLocalUserId(req);
-    return this.sistema.aprovarRh(atorId, id, body?.observacao);
+    return this.sistema.aprovarRh(atorId, id, body?.observacao, body?.confirmacao);
   }
 
   @Post("start/:id/rejeitar")

@@ -54,8 +54,25 @@ interface StartSolicitacao {
   executadoEm: string | null;
 }
 
+interface ImpactoStart {
+  mesReferencia: string;
+  erroMes: string | null;
+  dataGoLive: string;
+  goLiveAtual: string | null;
+  novoGoLive: boolean;
+  marcoJaExiste: boolean;
+  funcionariosAtivos: number;
+  batidasAnteriores: number;
+  primeiraBatida: string | null;
+  folhasPendentesAnteriores: number;
+  solicitacoesEmAndamentoAnteriores: number;
+  permanece: { solicitacoesFerias: number; solicitacoes: number; cadastrosDeFuncionarios: number };
+}
+
 interface StartStatus {
   dataInicioProducao: string | null;
+  emProducao?: boolean;
+  faixaMes?: { min: string; max: string };
   pendente: StartSolicitacao | null;
   historico: StartSolicitacao[];
 }
@@ -112,6 +129,26 @@ export function SistemaSuperAdminPage() {
   const [mesRef, setMesRef] = useState(mesAtualYYYYMM());
   const [obsStart, setObsStart] = useState("");
   const [busyStart, setBusyStart] = useState(false);
+  const [impacto, setImpacto] = useState<ImpactoStart | null>(null);
+  const [erroImpacto, setErroImpacto] = useState("");
+  const [redefinir, setRedefinir] = useState(false);
+
+  useEffect(() => {
+    if (!mesRef) return;
+    let ativo = true;
+    setErroImpacto("");
+    api
+      .get<ImpactoStart>(`/sistema/start/impacto?mes=${encodeURIComponent(mesRef)}`)
+      .then((r) => ativo && setImpacto(r))
+      .catch((e) => {
+        if (!ativo) return;
+        setImpacto(null);
+        setErroImpacto(e instanceof Error ? e.message : "Não foi possível calcular o impacto.");
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [mesRef]);
 
   const carregar = useCallback(async () => {
     setLoading(true);
@@ -176,11 +213,23 @@ export function SistemaSuperAdminPage() {
     }
   }
 
+  async function cancelarStart(id: string) {
+    if (!window.confirm("Cancelar esta solicitação de Start?")) return;
+    setErro("");
+    try {
+      await api.post(`/sistema/start/${id}/cancelar`, {});
+      setOk("Solicitação de Start cancelada.");
+      await carregar();
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "Falha ao cancelar.");
+    }
+  }
+
   async function solicitarStart() {
     if (!mesRef) return;
     if (
       !window.confirm(
-        `Solicitar Start para ${mesRef}?\n\nApós aprovações da GERTI e do RH, o banco de horas será zerado e o histórico de teste ficará restrito a Super Administradores.`
+        `Solicitar Start para ${mesRef}?\n\nDepois das aprovações da GERTI e do RH, o banco de horas recomeça em ${mesRef}-01 (os saldos anteriores deixam de contar) e os meses anteriores ficam restritos a Super Administradores e ao RH. Nada é apagado: férias, solicitações e cadastros permanecem.`
       )
     ) {
       return;
@@ -486,7 +535,7 @@ export function SistemaSuperAdminPage() {
             </div>
             <div style={{ fontSize: 13, color: "var(--ink-600)" }}>
               {start?.dataInicioProducao
-                ? `Go-live desde ${start.dataInicioProducao}. Histórico anterior só é visível para Super Admin.`
+                ? `Go-live desde ${start.dataInicioProducao}. O banco de horas recomeça nessa data; meses anteriores ficam restritos a Super Admin e RH. Férias, solicitações e cadastros permanecem.`
                 : "Ainda não houve Start. Banco de horas e histórico seguem a partir do primeiro login de cada usuário."}
             </div>
           </div>
@@ -514,6 +563,25 @@ export function SistemaSuperAdminPage() {
                 Solicitante: {start.pendente.solicitadoPor.name} ·{" "}
                 {fmtDate(start.pendente.createdAt)}
               </p>
+              {start.pendente.solicitadoPor.id === user?.id && (
+                <button
+                  type="button"
+                  onClick={() => void cancelarStart(start.pendente!.id)}
+                  style={{
+                    marginTop: 10,
+                    padding: "6px 12px",
+                    borderRadius: "var(--radius-md)",
+                    border: "1px solid #fca5a5",
+                    background: "#fff",
+                    color: "#7a1e26",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer"
+                  }}
+                >
+                  Cancelar minha solicitação
+                </button>
+              )}
             </div>
           ) : (
             <div
@@ -524,71 +592,153 @@ export function SistemaSuperAdminPage() {
                 marginBottom: 20
               }}
             >
-              <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Solicitar Start</h2>
+              <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>
+                {start?.emProducao ? "Novo go-live (excepcional)" : "Solicitar Start"}
+              </h2>
               <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 14 }}>
-                Define o mês de go-live. Após aprovação do chefe da GERTI e do responsável de RH
-                (dupla confirmação), zera o banco de horas (marco global) e restringe o histórico de
-                teste. Configurações e usuários são preservados.
+                Define o mês de go-live. Depois da aprovação do chefe da GERTI e de outra pessoa
+                responsável pelo RH (dupla confirmação), o banco de horas recomeça no 1º dia do mês
+                e os meses anteriores ficam restritos a Super Admin e RH.{" "}
+                <strong>Nada é apagado:</strong> férias, solicitações, cadastros e configurações
+                permanecem.
               </p>
-              <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 360 }}>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>
-                  Mês de referência
-                  <input
-                    type="month"
-                    value={mesRef}
-                    onChange={(e) => setMesRef(e.target.value)}
+              {start?.emProducao && !redefinir ? (
+                <div style={{ fontSize: 13, color: "var(--ink-600)" }}>
+                  O sistema já está em produção desde <strong>{start.dataInicioProducao}</strong>.
+                  Refazer o go-live recria o ponto de partida do banco de horas de todos.{" "}
+                  <button
+                    type="button"
+                    onClick={() => setRedefinir(true)}
                     style={{
-                      display: "block",
-                      width: "100%",
-                      marginTop: 4,
-                      padding: "10px 12px",
-                      borderRadius: "var(--radius-md)",
-                      border: "1px solid rgba(122,30,38,0.2)",
-                      fontSize: 13
+                      border: "none",
+                      background: "none",
+                      color: "var(--burgundy-600)",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      padding: 0
                     }}
-                  />
-                </label>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>
-                  Observação (opcional)
-                  <textarea
-                    value={obsStart}
-                    onChange={(e) => setObsStart(e.target.value)}
-                    rows={3}
-                    style={{
-                      display: "block",
-                      width: "100%",
-                      marginTop: 4,
-                      padding: "10px 12px",
-                      borderRadius: "var(--radius-md)",
-                      border: "1px solid rgba(122,30,38,0.2)",
-                      fontSize: 13,
-                      resize: "vertical"
-                    }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  disabled={busyStart || !mesRef}
-                  onClick={() => void solicitarStart()}
-                  style={{
-                    padding: "10px 18px",
-                    background: "var(--burgundy-700)",
-                    color: "#fff",
-                    border: "none",
-                    borderRadius: "var(--radius-md)",
-                    fontWeight: 600,
-                    cursor: busyStart ? "not-allowed" : "pointer",
-                    opacity: busyStart ? 0.6 : 1,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 8,
-                    width: "fit-content"
-                  }}
-                >
-                  <PlayIcon size={16} />
-                  Solicitar Start
-                </button>
-              </div>
+                  >
+                    Solicitar novo go-live
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 360 }}>
+                    <label style={{ fontSize: 12, fontWeight: 600 }}>
+                      Mês de referência
+                      <input
+                        type="month"
+                        value={mesRef}
+                        min={start?.faixaMes?.min}
+                        max={start?.faixaMes?.max}
+                        onChange={(e) => setMesRef(e.target.value)}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          marginTop: 4,
+                          padding: "10px 12px",
+                          borderRadius: "var(--radius-md)",
+                          border: "1px solid rgba(122,30,38,0.2)",
+                          fontSize: 13
+                        }}
+                      />
+                    </label>
+                    {erroImpacto && (
+                      <p style={{ fontSize: 12, color: "#7a1e26", margin: 0 }}>{erroImpacto}</p>
+                    )}
+                    {impacto && (
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          lineHeight: 1.55,
+                          padding: "10px 12px",
+                          borderRadius: "var(--radius-md)",
+                          background: "rgba(122,30,38,0.04)",
+                          border: "1px solid rgba(122,30,38,0.12)"
+                        }}
+                      >
+                        <strong>
+                          O que muda em {impacto.dataGoLive.split("-").reverse().join("/")}
+                        </strong>
+                        <ul style={{ margin: "4px 0 6px 16px", padding: 0 }}>
+                          <li>
+                            O banco de horas dos {impacto.funcionariosAtivos} funcionários ativos
+                            recomeça nessa data{impacto.marcoJaExiste ? " (o marco já existe)" : ""}
+                            .
+                          </li>
+                          <li>
+                            Meses anteriores ficam restritos a Super Admin e RH (
+                            {impacto.batidasAnteriores} batidas
+                            {impacto.primeiraBatida
+                              ? `, desde ${impacto.primeiraBatida.split("-").reverse().join("/")}`
+                              : ""}
+                            ).
+                          </li>
+                          <li>
+                            {impacto.folhasPendentesAnteriores} folha(s) e{" "}
+                            {impacto.solicitacoesEmAndamentoAnteriores} solicitação(ões) em
+                            andamento são de datas anteriores e continuam abertas.
+                          </li>
+                        </ul>
+                        <strong>O que permanece, sem alteração</strong>
+                        <div>
+                          {impacto.permanece.solicitacoesFerias} solicitações de férias,{" "}
+                          {impacto.permanece.solicitacoes} solicitações no total e{" "}
+                          {impacto.permanece.cadastrosDeFuncionarios} cadastros de funcionários,
+                          além de registros de ponto, assinaturas e configurações.
+                        </div>
+                      </div>
+                    )}
+                    <label style={{ fontSize: 12, fontWeight: 600 }}>
+                      {start?.emProducao
+                        ? "Justificativa do novo go-live (obrigatória)"
+                        : "Observação (opcional)"}
+                      <textarea
+                        value={obsStart}
+                        onChange={(e) => setObsStart(e.target.value)}
+                        rows={3}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          marginTop: 4,
+                          padding: "10px 12px",
+                          borderRadius: "var(--radius-md)",
+                          border: "1px solid rgba(122,30,38,0.2)",
+                          fontSize: 13,
+                          resize: "vertical"
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={
+                        busyStart ||
+                        !mesRef ||
+                        !!impacto?.erroMes ||
+                        (!!start?.emProducao && obsStart.trim().length < 10)
+                      }
+                      onClick={() => void solicitarStart()}
+                      style={{
+                        padding: "10px 18px",
+                        background: "var(--burgundy-700)",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: "var(--radius-md)",
+                        fontWeight: 600,
+                        cursor: busyStart ? "not-allowed" : "pointer",
+                        opacity: busyStart ? 0.6 : 1,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                        width: "fit-content"
+                      }}
+                    >
+                      <PlayIcon size={16} />
+                      Solicitar Start
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
 

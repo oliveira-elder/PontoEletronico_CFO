@@ -45,3 +45,31 @@ export function pisoHistoricoEfetivo(
   if (!dataInicioProducao || isSuperAdmin) return dataInicioDesejada;
   return dataInicioDesejada < dataInicioProducao ? dataInicioProducao : dataInicioDesejada;
 }
+
+/** Quantos meses antes do atual o go-live ainda pode ser escolhido. */
+export const MESES_RETROATIVOS_START = 2;
+
+/** Soma meses a um AAAA-MM. */
+export function somarMesesAAAAMM(mes: string, delta: number): string {
+  const [a, m] = mes.split("-").map(Number);
+  const t = a * 12 + (m - 1) + delta;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`;
+}
+
+/** Faixa de meses aceita para o go-live: do mês atual até 2 meses antes (nunca futuro). */
+export function faixaMesStart(hojeIso: string): { min: string; max: string } {
+  const atual = hojeIso.slice(0, 7);
+  return { min: somarMesesAAAAMM(atual, -MESES_RETROATIVOS_START), max: atual };
+}
+
+/** Mensagem de erro se o mês não pode ser go-live (null = ok). */
+export function erroMesStart(mes: string, hojeIso: string): string | null {
+  const { min, max } = faixaMesStart(hojeIso);
+  if (mes > max) {
+    return "O mês do Start não pode ser futuro: um go-live adiante bloquearia o histórico do mês atual.";
+  }
+  if (mes < min) {
+    return `O mês do Start deve ser o atual ou até ${MESES_RETROATIVOS_START} meses antes (a partir de ${min}).`;
+  }
+  return null;
+}

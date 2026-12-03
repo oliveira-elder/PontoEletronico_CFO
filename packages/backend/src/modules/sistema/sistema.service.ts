@@ -13,8 +13,9 @@ import {
 } from "../../common/gerencia-gerti.util";
 import { findGerenciaRh } from "../../common/gerencia-rh.util";
 import { isSuperAdminIdentity, superAdminUsernamesFromEnv } from "../../utils/super-admin";
-import { dataCivilISO } from "../../utils/horario-brasilia";
 import { chaveMarcoUnico } from "../../utils/banco-horas-marco";
+import { erroMesStart, faixaMesStart } from "../../utils/inicio-producao";
+import { dataCivilISO, hojeBrasiliaISO, intervaloDiaBrasilia } from "../../utils/horario-brasilia";
 
 const SUPER_ADMINS_ENV = superAdminUsernamesFromEnv(process.env.SUPER_ADMIN_USERNAMES);
 
@@ -471,7 +472,13 @@ export class SistemaService {
         solicitadoPor: { select: { id: true, name: true, email: true } }
       }
     });
-    return { dataInicioProducao, pendente, historico };
+    return {
+      dataInicioProducao,
+      emProducao: !!dataInicioProducao,
+      faixaMes: faixaMesStart(hojeBrasiliaISO()),
+      pendente,
+      historico
+    };
   }
 
   async getPendenciasAprovacao(userId: string) {
@@ -498,8 +505,119 @@ export class SistemaService {
     return itens;
   }
 
+  /**
+   * O que o Start mudaria, em números (só leitura): serve para conferir antes de solicitar e de
+   * aprovar. Não calcula saldos: eles são refeitos a cada consulta a partir do novo marco.
+   */
+  async impactoStart(mesReferencia: string) {
+    this.assertMesReferencia(mesReferencia);
+    const erroMes = erroMesStart(mesReferencia, hojeBrasiliaISO());
+    const goLive = `${mesReferencia}-01`;
+    const limite = intervaloDiaBrasilia(goLive).inicio;
+    const [ano, mes] = mesReferencia.split("-").map(Number);
+    const anterior = { OR: [{ ano: { lt: ano } }, { ano, mes: { lt: mes } }] };
+    const [
+      atual,
+      marco,
+      ativos,
+      batidas,
+      primeira,
+      folhas,
+      solicitacoes,
+      ferias,
+      totalSol,
+      cadastros
+    ] = await Promise.all([
+      this.getDataInicioProducao(),
+      this.prisma.bancoHorasMarco.findUnique({ where: { chave: chaveMarcoUnico(ano, mes, 1) } }),
+      this.prisma.funcionario.count({ where: { ativo: true } }),
+      this.prisma.registroPonto.count({ where: { dataHora: { lt: limite } } }),
+      this.prisma.registroPonto.aggregate({ _min: { dataHora: true } }),
+      this.prisma.assinaturaQuadro.count({
+        where: {
+          status: { in: ["PENDENTE_FUNCIONARIO", "PENDENTE_GESTOR"] },
+          periodo: anterior
+        }
+      }),
+      this.prisma.solicitacao.count({
+        where: {
+          status: {
+            in: [
+              "PENDENTE",
+              "AGUARDANDO_RH",
+              "AGUARDANDO_DOCUMENTO_FUNCIONARIO",
+              "AGUARDANDO_GESTOR_RH"
+            ]
+          },
+          dataReferencia: { lt: limite }
+        }
+      }),
+      this.prisma.solicitacao.count({ where: { tipo: "FERIAS" } }),
+      this.prisma.solicitacao.count(),
+      this.prisma.funcionario.count()
+    ]);
+    return {
+      mesReferencia,
+      erroMes,
+      dataGoLive: goLive,
+      goLiveAtual: atual,
+      novoGoLive: !!atual,
+      marcoJaExiste: !!marco,
+      funcionariosAtivos: ativos,
+      batidasAnteriores: batidas,
+      primeiraBatida: primeira._min.dataHora ? dataCivilISO(primeira._min.dataHora) : null,
+      folhasPendentesAnteriores: folhas,
+      solicitacoesEmAndamentoAnteriores: solicitacoes,
+      /* O que PERMANECE: o Start não apaga nem oculta nada disto. */
+      permanece: {
+        solicitacoesFerias: ferias,
+        solicitacoes: totalSol,
+        cadastrosDeFuncionarios: cadastros
+      }
+    };
+  }
+
+  /** Cancela a própria solicitação enquanto ninguém a decidiu. */
+  async cancelarStart(atorUserId: string, id: string) {
+    const sol = await this.prisma.sistemaStartSolicitacao.findUnique({
+      where: { id },
+      include: { solicitadoPor: { select: { name: true } } }
+    });
+    if (!sol) throw new NotFoundException("Solicitação não encontrada.");
+    if (sol.solicitadoPorUserId !== atorUserId) {
+      throw new ForbiddenException("Só quem solicitou o Start pode cancelá-lo.");
+    }
+    if (sol.status !== "AGUARDANDO_GERTI" && sol.status !== "AGUARDANDO_RH") {
+      throw new BadRequestException("Solicitação não está pendente.");
+    }
+    const atualizada = await this.prisma.sistemaStartSolicitacao.update({
+      where: { id },
+      data: { status: "CANCELADA", rejeitadoPorUserId: atorUserId, rejeitadoEm: new Date() }
+    });
+    await this.notificacao.garantirEventosCriticos();
+    await this.notificacao.dispararEvento(
+      "SISTEMA_START_REJEITADO",
+      "Start do sistema cancelado",
+      `${sol.solicitadoPor.name} cancelou a solicitação de Start para ${sol.mesReferencia}.`,
+      [
+        ...(await this.destResponsavelGerencia("gerti")),
+        ...(await this.destResponsavelGerencia("rh"))
+      ]
+    );
+    return atualizada;
+  }
+
   async solicitarStart(atorUserId: string, mesReferencia: string, observacao?: string) {
     this.assertMesReferencia(mesReferencia);
+    const erroMes = erroMesStart(mesReferencia, hojeBrasiliaISO());
+    if (erroMes) throw new BadRequestException(erroMes);
+    /* Sistema já em produção: novo go-live só com justificativa (fica no histórico). */
+    const goLiveAtual = await this.getDataInicioProducao();
+    if (goLiveAtual && (observacao ?? "").trim().length < 10) {
+      throw new BadRequestException(
+        `O sistema já está em produção desde ${goLiveAtual.slice(0, 7)}. Para um novo go-live, informe a justificativa (mínimo de 10 caracteres).`
+      );
+    }
 
     const pendente = await this.prisma.sistemaStartSolicitacao.findFirst({
       where: { status: { in: ["AGUARDANDO_GERTI", "AGUARDANDO_RH"] } }
@@ -526,6 +644,9 @@ export class SistemaService {
       },
       include: { solicitadoPor: { select: { name: true, email: true } } }
     });
+    const novo = goLiveAtual
+      ? ` ATENÇÃO: é um NOVO go-live (o atual é ${goLiveAtual.slice(0, 7)}). Justificativa: ${(observacao ?? "").trim()}.`
+      : "";
 
     await this.notificacao.garantirEventosCriticos();
 
@@ -533,14 +654,21 @@ export class SistemaService {
       "SISTEMA_START_SOLICITADO",
       "Start do sistema — aguardando aprovação GERTI",
       `Foi solicitada a inicialização de produção do ponto eletrônico a partir de ${mesReferencia}. ` +
-        `Solicitante: ${sol.solicitadoPor.name}. Acesse Aprovações (cartão “Start do Sistema”) para decidir.`,
+        `Solicitante: ${sol.solicitadoPor.name}.${novo} Acesse Aprovações (cartão “Start do Sistema”) para decidir.`,
       await this.destResponsavelGerencia("gerti")
     );
 
     return sol;
   }
 
-  async aprovarGerti(atorUserId: string, id: string, observacao?: string) {
+  private exigirConfirmacao(confirmacao?: string) {
+    if ((confirmacao ?? "").trim().toUpperCase() !== "CONFIRMAR") {
+      throw new BadRequestException("Digite CONFIRMAR para concluir a dupla confirmação.");
+    }
+  }
+
+  async aprovarGerti(atorUserId: string, id: string, observacao?: string, confirmacao?: string) {
+    this.exigirConfirmacao(confirmacao);
     const gerti = await this.findGerenciaByKind("gerti");
     if (!gerti || !(await this.resolveAprovadoresUserIds(gerti.id)).has(atorUserId)) {
       throw new ForbiddenException("Apenas o responsável da GERTI pode aprovar esta etapa.");
@@ -550,6 +678,11 @@ export class SistemaService {
     if (!sol) throw new NotFoundException("Solicitação não encontrada.");
     if (sol.status !== "AGUARDANDO_GERTI") {
       throw new BadRequestException("Solicitação não está aguardando aprovação da GERTI.");
+    }
+    if (sol.solicitadoPorUserId === atorUserId) {
+      throw new ForbiddenException(
+        "Você solicitou este Start e não pode aprová-lo: outra pessoa da GERTI (ou o substituto ativo) deve decidir."
+      );
     }
 
     const rh = await this.findGerenciaByKind("rh");
@@ -584,7 +717,8 @@ export class SistemaService {
     return updated;
   }
 
-  async aprovarRh(atorUserId: string, id: string, observacao?: string) {
+  async aprovarRh(atorUserId: string, id: string, observacao?: string, confirmacao?: string) {
+    this.exigirConfirmacao(confirmacao);
     const rh = await this.findGerenciaByKind("rh");
     if (!rh || !(await this.resolveAprovadoresUserIds(rh.id)).has(atorUserId)) {
       throw new ForbiddenException("Apenas o responsável de RH pode aprovar esta etapa.");
@@ -601,6 +735,11 @@ export class SistemaService {
     if (!sol) throw new NotFoundException("Solicitação não encontrada.");
     if (sol.status !== "AGUARDANDO_RH") {
       throw new BadRequestException("Solicitação não está aguardando aprovação do RH.");
+    }
+    if (sol.solicitadoPorUserId === atorUserId || sol.aprovadoGertiPorUserId === atorUserId) {
+      throw new ForbiddenException(
+        "Quem solicitou ou aprovou a etapa da GERTI não pode aprovar a etapa do RH: a decisão é de outra pessoa."
+      );
     }
 
     return this.executarStart(sol, atorUserId, observacao);
@@ -676,7 +815,8 @@ export class SistemaService {
       "SISTEMA_START_APROVADO",
       "Start do sistema executado",
       `O sistema de ponto entrou em produção a partir de ${sol.mesReferencia}. ` +
-        `Banco de horas reiniciado (marco ${diaMarco}). Histórico de teste permanece acessível apenas a Super Administradores.`,
+        `O banco de horas recomeça em ${diaMarco} (marco do Start); os saldos anteriores deixam de contar e nada foi apagado. ` +
+        "Meses anteriores ao go-live ficam restritos a Super Administradores e ao RH.",
       dests
     );
 

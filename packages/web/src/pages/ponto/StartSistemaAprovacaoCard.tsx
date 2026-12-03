@@ -66,7 +66,10 @@ export function StartSistemaAprovacaoCard() {
           : modal.item.etapa === "GERTI"
             ? `/sistema/start/${modal.item.id}/aprovar-gerti`
             : `/sistema/start/${modal.item.id}/aprovar-rh`;
-      await api.post(path, { observacao: obs || undefined });
+      await api.post(path, {
+        observacao: obs || undefined,
+        ...(modal.acao === "APROVAR" ? { confirmacao: confirmText.trim() } : {})
+      });
       setMsg(
         modal.acao === "APROVAR"
           ? modal.item.etapa === "RH"
@@ -126,8 +129,10 @@ export function StartSistemaAprovacaoCard() {
             {item.observacaoSolicitante ? ` — ${item.observacaoSolicitante}` : ""}
           </p>
           <p style={{ fontSize: 12, color: "var(--ink-600)", marginBottom: 12 }}>
-            Ao aprovar (RH): zera banco de horas de todos e restringe histórico de teste a Super
-            Admin. Configurações e usuários são preservados.
+            Ao concluir a aprovação (RH): o banco de horas de todos recomeça no 1º dia do mês e os
+            meses anteriores ficam restritos a Super Admin e RH. Nada é apagado: férias,
+            solicitações, cadastros e configurações permanecem. Quem solicitou ou aprovou a etapa
+            anterior não decide a seguinte.
           </p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button

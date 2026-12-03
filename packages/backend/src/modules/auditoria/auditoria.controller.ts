@@ -32,6 +32,14 @@ interface AuthRequest {
   socket?: { remoteAddress?: string };
 }
 
+/** Super Admin e RH consultam (só leitura) os meses anteriores ao go-live; os demais não. */
+function consultaPeriodoDeTeste(user?: { roles?: string[]; isSuperAdmin?: boolean }): boolean {
+  return (
+    !!user?.isSuperAdmin ||
+    (user?.roles ?? []).some((r) => ["RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN"].includes(r))
+  );
+}
+
 function normalizeIp(ip: string | undefined | null): string | null {
   if (!ip) return null;
   return ip.trim().replace(/^::ffff:/i, "") || null;
@@ -150,7 +158,7 @@ export class AuditoriaController {
         ano: ano ? parseInt(ano) : undefined,
         tipo
       },
-      !!req.user?.isSuperAdmin
+      consultaPeriodoDeTeste(req.user)
     );
   }
 
@@ -172,7 +180,7 @@ export class AuditoriaController {
       id,
       mes ? parseInt(mes) : agora.getMonth() + 1,
       ano ? parseInt(ano) : agora.getFullYear(),
-      !!req.user?.isSuperAdmin
+      consultaPeriodoDeTeste(req.user)
     );
   }
 

@@ -2539,13 +2539,13 @@ export class PontoService implements OnModuleInit {
     const inicioLogin = inicioAtividadesUsuario(funcUser?.user);
     const marcos = await this.prisma.bancoHorasMarco.findMany();
     const hojeIso = hojeBrasiliaISO();
-    const dataInicioProducao = await getDataInicioProducao(this.prisma);
     const tolerancia = await toleranciaFechamentoDias(this.prisma, funcionarioId);
+    /* Ciclos SEM o corte do go-live: meses anteriores ao Start continuam calculáveis (folhas, Auditoria). */
     const ciclos = listarCiclosBancoHoras(
       marcos,
       await this.origemCiclosBanco(funcionarioId, inicioLogin),
       hojeIso,
-      dataInicioProducao,
+      null,
       tolerancia
     ).filter((c) => c.inicio <= fimIso && c.fim >= inicioIso);
     type Dia = Awaited<ReturnType<PontoService["calcularBancoHoras"]>>["dias"][number];
@@ -2644,9 +2644,20 @@ export class PontoService implements OnModuleInit {
       dataInicioProducao,
       tolerancia
     );
+    /* Um ciclo pedido pelo início (folha de mês antigo) é achado mesmo antes do go-live. */
+    const ciclosCompletos =
+      cicloInicioQuery != null && dataInicioProducao
+        ? listarCiclosBancoHoras(
+            marcos,
+            await this.origemCiclosBanco(funcionarioId, inicioLogin),
+            hojeIso,
+            null,
+            tolerancia
+          )
+        : ciclos;
     const cicloAlvo =
       cicloInicioQuery != null
-        ? (ciclos.find((c) => c.inicio === cicloInicioQuery) ?? null)
+        ? (ciclosCompletos.find((c) => c.inicio === cicloInicioQuery) ?? null)
         : (ciclos.find((c) => c.atual) ?? null);
 
     /* Sem marco: inicia do primeiro login no sistema (alinhado ao Histórico). */
