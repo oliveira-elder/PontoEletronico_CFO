@@ -25,6 +25,23 @@ type Destinatario = {
   emailReal?: string | null;
 };
 
+/** Departamento de TI (a "GERTI"): sigla/nome antigos ou o nome atual do departamento. */
+function ehGerenciaTi(g: { nome?: string | null; sigla?: string | null }): boolean {
+  if (isGerenciaGerti(g)) return true;
+  const n = (s: string | null | undefined) =>
+    (s ?? "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+  const nome = n(g.nome);
+  return (
+    n(g.sigla) === "ddt" ||
+    /\bdepartamento de ti\b/.test(nome) ||
+    nome.includes("tecnologia da informacao")
+  );
+}
+
 @Injectable()
 export class SistemaService {
   constructor(
@@ -42,6 +59,10 @@ export class SistemaService {
     return cfg?.dataInicioProducao ? dataCivilISO(cfg.dataInicioProducao) : null;
   }
 
+  /**
+   * Departamento real da GERTI (TI) ou do RH. Há cadastros antigos com o mesmo nome e sem ninguém
+   * lotado (ex.: "GERTI" e "Departamento de TI"): vale o que tem mais funcionários ativos.
+   */
   private async findGerenciaByKind(kind: "gerti" | "rh") {
     const gerencias = await this.prisma.gerencia.findMany({
       where: { ativa: true },
@@ -49,20 +70,37 @@ export class SistemaService {
         id: true,
         nome: true,
         sigla: true,
-        responsavelUserId: true
+        responsavelUserId: true,
+        _count: { select: { funcionarios: { where: { ativo: true } } } }
       }
     });
-    return kind === "gerti" ? findGerenciaGerti(gerencias) : findGerenciaRh(gerencias);
+    const candidatas = gerencias.filter((g) =>
+      kind === "gerti" ? ehGerenciaTi(g) : !!findGerenciaRh([g])
+    );
+    if (!candidatas.length) {
+      return kind === "gerti" ? findGerenciaGerti(gerencias) : findGerenciaRh(gerencias);
+    }
+    return [...candidatas].sort((a, b) => b._count.funcionarios - a._count.funcionarios)[0];
   }
 
-  /** Responsável titular ou substituto ativo da gerência. */
+  /**
+   * Quem decide pela gerência: o(s) chefe(s) cadastrado(s) nela (como o João Dias na TI e o
+   * Giovanni no RH) e o substituto ativo; sem chefe cadastrado, o responsável informado na gerência.
+   */
   private async resolveAprovadoresUserIds(gerenciaId: string): Promise<Set<string>> {
     const ids = new Set<string>();
-    const g = await this.prisma.gerencia.findUnique({
-      where: { id: gerenciaId },
-      select: { responsavelUserId: true }
+    const chefes = await this.prisma.funcionario.findMany({
+      where: { gerenciaId, ativo: true, isManager: true },
+      select: { userId: true }
     });
-    if (g?.responsavelUserId) ids.add(g.responsavelUserId);
+    for (const c of chefes) if (c.userId) ids.add(c.userId);
+    if (!ids.size) {
+      const g = await this.prisma.gerencia.findUnique({
+        where: { id: gerenciaId },
+        select: { responsavelUserId: true }
+      });
+      if (g?.responsavelUserId) ids.add(g.responsavelUserId);
+    }
 
     const hoje = new Date();
     const substitutos = await this.prisma.gerenteSubstituicao.findMany({
@@ -472,11 +510,102 @@ export class SistemaService {
         solicitadoPor: { select: { id: true, name: true, email: true } }
       }
     });
+    /* Data em que cada Start aprovado vale (pelo marco gravado) e a situação dele hoje. */
+    const hoje = hojeBrasiliaISO();
+    const marcos = await this.prisma.bancoHorasMarco.findMany({
+      where: { id: { in: historico.map((h) => h.marcoId).filter((x): x is string => !!x) } }
+    });
+    const dataDoMarco = new Map(
+      marcos.map((m) => [
+        m.id,
+        `${m.ano}-${String(m.mes).padStart(2, "0")}-${String(m.dia).padStart(2, "0")}`
+      ])
+    );
+    const historicoComData = historico.map((h) => {
+      const dataGoLive = (h.marcoId && dataDoMarco.get(h.marcoId)) || `${h.mesReferencia}-01`;
+      const situacao =
+        h.status !== "EXECUTADO"
+          ? null
+          : dataGoLive !== dataInicioProducao
+            ? "SUBSTITUIDO"
+            : dataGoLive > hoje
+              ? "AGENDADO"
+              : "VIGENTE";
+      return { ...h, dataGoLive, situacao };
+    });
     return {
       dataInicioProducao,
-      emProducao: !!dataInicioProducao,
+      emProducao: !!dataInicioProducao && dataInicioProducao <= hojeBrasiliaISO(),
+      agendado: !!dataInicioProducao && dataInicioProducao > hojeBrasiliaISO(),
       faixaMes: faixaMesStart(hojeBrasiliaISO()),
       pendente,
+      historico: historicoComData
+    };
+  }
+
+  /**
+   * Acompanhamento do fluxo do Start para o Super Admin (só leitura): em que etapa está, quem pode
+   * decidir cada etapa e quem já decidiu. O Super Admin não aprova; só os chefes.
+   */
+  async getAcompanhamentoStart() {
+    const status = await this.getStartStatus();
+    const nomes = async (ids: Iterable<string>) => {
+      const lista = [...new Set(ids)];
+      if (!lista.length) return [];
+      const us = await this.prisma.user.findMany({
+        where: { id: { in: lista } },
+        select: { name: true }
+      });
+      return us.map((u) => u.name);
+    };
+    const [gerti, rh] = await Promise.all([
+      this.findGerenciaByKind("gerti"),
+      this.findGerenciaByKind("rh")
+    ]);
+    const aprovadores = {
+      gerti: gerti ? await nomes(await this.resolveAprovadoresUserIds(gerti.id)) : [],
+      rh: rh ? await nomes(await this.resolveAprovadoresUserIds(rh.id)) : []
+    };
+    const ids = status.historico.flatMap((h) =>
+      [h.aprovadoGertiPorUserId, h.aprovadoRhPorUserId, h.rejeitadoPorUserId].filter(
+        (x): x is string => !!x
+      )
+    );
+    const us = ids.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: [...new Set(ids)] } },
+          select: { id: true, name: true }
+        })
+      : [];
+    const nome = new Map(us.map((u) => [u.id, u.name]));
+    const historico = status.historico.slice(0, 5).map((h) => ({
+      id: h.id,
+      mesReferencia: h.mesReferencia,
+      status: h.status,
+      situacao: h.situacao,
+      dataGoLive: h.dataGoLive,
+      solicitadoPor: h.solicitadoPor.name,
+      solicitadoEm: h.createdAt,
+      observacaoSolicitante: h.observacaoSolicitante,
+      gerti: h.aprovadoGertiEm
+        ? { nome: nome.get(h.aprovadoGertiPorUserId ?? "") ?? "—", em: h.aprovadoGertiEm }
+        : null,
+      rh: h.aprovadoRhEm
+        ? { nome: nome.get(h.aprovadoRhPorUserId ?? "") ?? "—", em: h.aprovadoRhEm }
+        : null,
+      rejeicao: h.rejeitadoEm
+        ? {
+            nome: nome.get(h.rejeitadoPorUserId ?? "") ?? "—",
+            em: h.rejeitadoEm,
+            observacao: h.observacaoRejeicao
+          }
+        : null
+    }));
+    return {
+      dataInicioProducao: status.dataInicioProducao,
+      emProducao: status.emProducao,
+      agendado: status.agendado,
+      aprovadores,
       historico
     };
   }
@@ -615,7 +744,7 @@ export class SistemaService {
     const goLiveAtual = await this.getDataInicioProducao();
     if (goLiveAtual && (observacao ?? "").trim().length < 10) {
       throw new BadRequestException(
-        `O sistema já está em produção desde ${goLiveAtual.slice(0, 7)}. Para um novo go-live, informe a justificativa (mínimo de 10 caracteres).`
+        `Já há um go-live definido (${goLiveAtual.split("-").reverse().join("/")}). Para trocá-lo, informe a justificativa (mínimo de 10 caracteres).`
       );
     }
 
@@ -629,9 +758,9 @@ export class SistemaService {
     }
 
     const gerti = await this.findGerenciaByKind("gerti");
-    if (!gerti?.responsavelUserId) {
+    if (!gerti || !(await this.resolveAprovadoresUserIds(gerti.id)).size) {
       throw new BadRequestException(
-        "Não há responsável cadastrado na gerência GERTI para aprovar o Start."
+        "Não há chefe cadastrado no departamento de TI (GERTI) para aprovar o Start."
       );
     }
 
@@ -645,7 +774,7 @@ export class SistemaService {
       include: { solicitadoPor: { select: { name: true, email: true } } }
     });
     const novo = goLiveAtual
-      ? ` ATENÇÃO: é um NOVO go-live (o atual é ${goLiveAtual.slice(0, 7)}). Justificativa: ${(observacao ?? "").trim()}.`
+      ? ` ATENÇÃO: troca o go-live já definido (${goLiveAtual.split("-").reverse().join("/")}). Justificativa: ${(observacao ?? "").trim()}.`
       : "";
 
     await this.notificacao.garantirEventosCriticos();
@@ -686,10 +815,8 @@ export class SistemaService {
     }
 
     const rh = await this.findGerenciaByKind("rh");
-    if (!rh?.responsavelUserId) {
-      throw new BadRequestException(
-        "Não há responsável cadastrado na gerência de RH para a segunda aprovação."
-      );
+    if (!rh || !(await this.resolveAprovadoresUserIds(rh.id)).size) {
+      throw new BadRequestException("Não há chefe cadastrado no RH para a segunda aprovação.");
     }
 
     const updated = await this.prisma.sistemaStartSolicitacao.update({
@@ -761,7 +888,23 @@ export class SistemaService {
     const [anoM, mesM, diaM] = diaMarco.split("-").map(Number);
     const chave = chaveMarcoUnico(anoM, mesM, diaM);
 
+    const anterior = await this.getDataInicioProducao();
+    const hoje = hojeBrasiliaISO();
+    const agendado = diaMarco > hoje;
+
     const result = await this.prisma.$transaction(async (tx) => {
+      /* Troca de go-live: sai o marco do Start anterior se ele ainda não valeu ou se foi de TESTE
+         (o teste não pode continuar zerando o banco depois do go-live real). */
+      if (anterior && anterior !== diaMarco) {
+        const [a, m, d] = anterior.split("-").map(Number);
+        await tx.bancoHorasMarco.deleteMany({
+          where: {
+            chave: chaveMarcoUnico(a, m, d),
+            descricao: { startsWith: "Start do sistema" },
+            ...(anterior > hoje ? {} : { descricao: { contains: "TESTE" } })
+          }
+        });
+      }
       const existente = await tx.bancoHorasMarco.findUnique({
         where: { chave }
       });
@@ -813,10 +956,12 @@ export class SistemaService {
 
     await this.notificacao.dispararEvento(
       "SISTEMA_START_APROVADO",
-      "Start do sistema executado",
-      `O sistema de ponto entrou em produção a partir de ${sol.mesReferencia}. ` +
-        `O banco de horas recomeça em ${diaMarco} (marco do Start); os saldos anteriores deixam de contar e nada foi apagado. ` +
-        "Meses anteriores ao go-live ficam restritos a Super Administradores e ao RH.",
+      agendado ? "Start do sistema agendado" : "Start do sistema executado",
+      (agendado
+        ? `O Start foi agendado: o sistema entra em produção em ${diaMarco.split("-").reverse().join("/")}. Até lá nada muda. Nessa data, `
+        : `O sistema de ponto entrou em produção em ${diaMarco.split("-").reverse().join("/")}. A partir dela, `) +
+        "o banco de horas recomeça (os saldos anteriores deixam de contar) e os meses anteriores ficam restritos a Super Administradores e ao RH. " +
+        "Nada é apagado: férias, solicitações e cadastros permanecem.",
       dests
     );
 

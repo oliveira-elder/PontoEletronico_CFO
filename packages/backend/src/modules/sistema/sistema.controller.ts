@@ -92,6 +92,13 @@ export class SistemaController {
     return this.sistema.impactoStart(mes);
   }
 
+  /** Super Admin acompanha o fluxo em Aprovações (sem poder decidir). */
+  @Get("start/acompanhamento")
+  async acompanhamento(@Request() req: AuthRequest) {
+    assertSuperAdmin(req);
+    return this.sistema.getAcompanhamentoStart();
+  }
+
   @Get("start/pendencias")
   async pendencias(@Request() req: AuthRequest) {
     const userId = await this.resolveLocalUserId(req);

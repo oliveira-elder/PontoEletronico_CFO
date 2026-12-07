@@ -1,7 +1,12 @@
 /* Start do sistema: mês válido, dupla confirmação, novo go-live, cancelamento e o que PERMANECE. Banco simulado. */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { SistemaService } from "../src/modules/sistema/sistema.service";
-import { erroMesStart, faixaMesStart } from "../src/utils/inicio-producao";
+import {
+  erroMesStart,
+  faixaMesStart,
+  getDataInicioProducao,
+  somarMesesAAAAMM
+} from "../src/utils/inicio-producao";
 
 let falhas = 0;
 const confere = (nome: string, ok: boolean) => {
@@ -12,17 +17,15 @@ const msg = async (p: Promise<unknown>) => p.then(() => "").catch((e: Error) => 
 
 /* mês permitido */
 confere(
-  "faixa: atual e 2 meses antes",
-  JSON.stringify(faixaMesStart("2026-12-03")) === '{"min":"2026-10","max":"2026-12"}'
+  "faixa: 2 meses antes até 12 à frente",
+  JSON.stringify(faixaMesStart("2026-12-03")) === '{"min":"2026-10","max":"2027-12"}'
 );
 confere("mês atual vale", erroMesStart("2026-12", "2026-12-03") === null);
 confere("2 meses antes vale", erroMesStart("2026-10", "2026-12-03") === null);
 confere("3 meses antes é recusado", !!erroMesStart("2026-09", "2026-12-03"));
-confere("mês futuro é recusado", /futuro/.test(erroMesStart("2027-01", "2026-12-03") ?? ""));
-confere(
-  "virada de ano",
-  JSON.stringify(faixaMesStart("2027-01-10")) === '{"min":"2026-11","max":"2027-01"}'
-);
+confere("agendar para 01/2027 vale", erroMesStart("2027-01", "2026-12-03") === null);
+confere("mais de 12 meses à frente é recusado", !!erroMesStart("2028-01", "2026-12-03"));
+confere("virada de ano", faixaMesStart("2027-01-10").min === "2026-11");
 
 /* serviço com banco simulado */
 const hoje = new Date();
@@ -44,18 +47,47 @@ const prisma: any = {
     update: async ({ data }: any) => (sol = { ...sol, ...data })
   },
   gerencia: {
+    /* Como no CFO: cadastros antigos vazios ("GERTI", "Recursos Humanos") com responsável, e os
+       departamentos reais, com o chefe cadastrado como funcionário. */
     findMany: async () => [
-      { id: "g1", nome: "GERTI", sigla: "GERTI", responsavelUserId: "chefeGerti" },
+      {
+        id: "g0",
+        nome: "GERTI",
+        sigla: "GERTI",
+        responsavelUserId: "antigo",
+        _count: { funcionarios: 0 }
+      },
+      {
+        id: "g1",
+        nome: "Departamento de TI",
+        sigla: "DDT",
+        responsavelUserId: "antigo",
+        _count: { funcionarios: 16 }
+      },
+      {
+        id: "g3",
+        nome: "Recursos Humanos",
+        sigla: "RH",
+        responsavelUserId: "outro",
+        _count: { funcionarios: 0 }
+      },
       {
         id: "g2",
         nome: "Departamento de Gestao de Pessoas",
-        sigla: "DGP",
-        responsavelUserId: "chefeRh"
+        sigla: "DDGDP",
+        responsavelUserId: "chefeRh",
+        _count: { funcionarios: 5 }
       }
     ],
-    findUnique: async ({ where }: any) => ({
-      responsavelUserId: where.id === "g1" ? "chefeGerti" : "chefeRh"
-    })
+    findUnique: async () => ({ responsavelUserId: "antigo" })
+  },
+  funcionario: {
+    findMany: async ({ where }: any) =>
+      where.gerenciaId === "g1"
+        ? [{ userId: "chefeGerti" }]
+        : where.gerenciaId === "g2"
+          ? [{ userId: "chefeRh" }]
+          : []
   },
   gerenteSubstituicao: { findMany: async () => [] },
   user: {
@@ -73,14 +105,35 @@ const svc = new SistemaService(prisma, notificacao);
 
 (async () => {
   confere(
-    "solicitar mês futuro é recusado",
-    /futuro/.test(await msg(svc.solicitarStart("chefeGerti", "2099-01")))
+    "solicitar mês muito distante é recusado",
+    /Escolha um mês/.test(await msg(svc.solicitarStart("chefeGerti", "2099-01")))
   );
   await svc.solicitarStart("chefeGerti", mesAtual, "primeiro go-live");
   confere("solicitação criada aguardando a GERTI", sol.status === "AGUARDANDO_GERTI");
   confere(
     "2ª solicitação enquanto há pendente é recusada",
     /em andamento/.test(await msg(svc.solicitarStart("chefeGerti", mesAtual)))
+  );
+  confere(
+    "Super Admin (não chefe) não aprova",
+    /Apenas o responsável da GERTI/.test(
+      await msg(svc.aprovarGerti("superAdminObservador", "s1", "", "CONFIRMAR"))
+    )
+  );
+  confere(
+    "Super Admin não tem pendência de decisão",
+    (await svc.getPendenciasAprovacao("superAdminObservador")).length === 0
+  );
+  confere(
+    "o responsável antigo da GERTI vazia não aprova",
+    /Apenas o responsável da GERTI/.test(
+      await msg(svc.aprovarGerti("antigo", "s1", "", "CONFIRMAR"))
+    )
+  );
+  const pend = await svc.getPendenciasAprovacao("chefeGerti");
+  confere(
+    "o chefe da GERTI (Departamento de TI) vê a pendência em Aprovações",
+    pend.length === 1 && pend[0].etapa === "GERTI"
   );
   confere(
     "sem CONFIRMAR no servidor é recusado",
@@ -131,6 +184,42 @@ const svc = new SistemaService(prisma, notificacao);
   );
   await svc.cancelarStart("superAdmin", "s1");
   confere("o solicitante cancela e destrava", sol.status === "CANCELADA");
+  /* Start agendado: não vale antes da data; reagendar remove o marco que nunca valeu. */
+  const proximo = somarMesesAAAAMM(mesAtual, 2);
+  goLive = new Date(`${proximo}-01T00:00:00.000Z`);
+  confere(
+    "go-live futuro ainda não vale (nada restrito)",
+    (await getDataInicioProducao(prisma)) === null
+  );
+  const apagados: unknown[] = [];
+  prisma.bancoHorasMarco.deleteMany = async (a: unknown) => apagados.push(a);
+  sol = {
+    id: "s2",
+    status: "AGUARDANDO_RH",
+    mesReferencia: somarMesesAAAAMM(mesAtual, 3),
+    solicitadoPorUserId: "superAdmin",
+    aprovadoGertiPorUserId: "chefeGerti",
+    solicitadoPor: { name: "S", email: "s@s", emailReal: null, externalId: "x" }
+  };
+  await svc.aprovarRh("chefeRh", "s2", "", "CONFIRMAR");
+  confere(
+    "reagendar remove só o marco do Start anterior que não valeu",
+    apagados.length === 1 &&
+      JSON.stringify(apagados[0]).includes(`U-${proximo}-01`) &&
+      JSON.stringify(apagados[0]).includes("Start do sistema")
+  );
+  /* Start de TESTE já vigente: o go-live real remove o marco dele; um real vigente fica. */
+  goLive = new Date(`${mesAtual}-01T00:00:00.000Z`);
+  apagados.length = 0;
+  sol = { ...sol, id: "s3", status: "AGUARDANDO_RH", mesReferencia: somarMesesAAAAMM(mesAtual, 1) };
+  await svc.aprovarRh("chefeRh", "s3", "", "CONFIRMAR");
+  const filtro = JSON.stringify(apagados[0] ?? {});
+  confere(
+    "go-live real remove o marco do Start de TESTE já vigente",
+    filtro.includes("TESTE") && filtro.includes(`U-${mesAtual}-01`)
+  );
+  goLive = new Date(`${mesAtual}-01T00:00:00.000Z`);
+  confere("go-live já alcançado vale", (await getDataInicioProducao(prisma)) === `${mesAtual}-01`);
   console.log(`falhas=${falhas}`);
   process.exit(falhas ? 1 : 0);
 })();

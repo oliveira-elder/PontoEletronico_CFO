@@ -586,7 +586,7 @@ export class AssinaturaService implements OnModuleInit {
    * assinaturas, dados cadastrais e a versão do layout —, nunca o horário do download. Assim,
    * baixar de novo devolve o MESMO arquivo (mesmo SHA-256) e todas as cópias continuam válidas.
    * Quando os dados mudam, o arquivo anterior vai para o histórico (verificação o reconhece como
-   * versão substituída). Arquivo selado com ICP-Brasil é definitivo.
+   * versão substituída). Arquivo selado com ICP-Brasil e folha CONCLUÍDA são definitivos.
    */
   async congelarPdfFinal(assinaturaId: string): Promise<Buffer> {
     const reg = await this.prisma.assinaturaQuadro.findUnique({
@@ -605,6 +605,13 @@ export class AssinaturaService implements OnModuleInit {
     if (!reg) throw new NotFoundException("Assinatura não encontrada");
     const arquivoAtual = reg.pdfFinalUrl ? join(this.dirPdfFinal, reg.pdfFinalUrl) : null;
     if (reg.seladoEm && arquivoAtual && existsSync(arquivoAtual)) return readFile(arquivoAtual);
+    /* Folha CONCLUÍDA (assinada pelo funcionário e pelo chefe) fica congelada: o documento assinado
+       não muda mais, nem por mudança de dados depois da assinatura (afastamento excluído, férias
+       relançadas, nova regra de cálculo) nem por nova versão do layout. Só é gerada de novo se o
+       arquivo não existir. */
+    if (reg.status === "CONCLUIDA" && arquivoAtual && existsSync(arquivoAtual)) {
+      return readFile(arquivoAtual);
+    }
 
     const { input, fingerprint } = await this.montarEntradaPdfQuadro(assinaturaId);
     if (reg.pdfFingerprint === fingerprint && arquivoAtual && existsSync(arquivoAtual)) {

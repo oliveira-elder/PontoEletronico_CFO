@@ -1,14 +1,18 @@
 import { ForbiddenException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
-import { dataCivilISO } from "./horario-brasilia";
+import { dataCivilISO, hojeBrasiliaISO } from "./horario-brasilia";
 
-/** Retorna YYYY-MM-DD do go-live, ou null se ainda em fase de teste. */
+/**
+ * Go-live JÁ VIGENTE (AAAA-MM-DD), ou null se ainda em fase de teste. Um Start agendado para o
+ * futuro só passa a valer na data: até lá nada é restrito nem muda.
+ */
 export async function getDataInicioProducao(prisma: PrismaService): Promise<string | null> {
   const cfg = await prisma.configuracaoSistema.findUnique({
     where: { id: "singleton" },
     select: { dataInicioProducao: true }
   });
-  return cfg?.dataInicioProducao ? dataCivilISO(cfg.dataInicioProducao) : null;
+  const data = cfg?.dataInicioProducao ? dataCivilISO(cfg.dataInicioProducao) : null;
+  return data && data <= hojeBrasiliaISO() ? data : null;
 }
 
 /**
@@ -48,6 +52,8 @@ export function pisoHistoricoEfetivo(
 
 /** Quantos meses antes do atual o go-live ainda pode ser escolhido. */
 export const MESES_RETROATIVOS_START = 2;
+/** Até quantos meses à frente o Start pode ser agendado. */
+export const MESES_AGENDAMENTO_START = 12;
 
 /** Soma meses a um AAAA-MM. */
 export function somarMesesAAAAMM(mes: string, delta: number): string {
@@ -56,20 +62,20 @@ export function somarMesesAAAAMM(mes: string, delta: number): string {
   return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`;
 }
 
-/** Faixa de meses aceita para o go-live: do mês atual até 2 meses antes (nunca futuro). */
+/** Faixa de meses aceita: de 2 meses antes do atual até 12 meses à frente (agendamento). */
 export function faixaMesStart(hojeIso: string): { min: string; max: string } {
   const atual = hojeIso.slice(0, 7);
-  return { min: somarMesesAAAAMM(atual, -MESES_RETROATIVOS_START), max: atual };
+  return {
+    min: somarMesesAAAAMM(atual, -MESES_RETROATIVOS_START),
+    max: somarMesesAAAAMM(atual, MESES_AGENDAMENTO_START)
+  };
 }
 
 /** Mensagem de erro se o mês não pode ser go-live (null = ok). */
 export function erroMesStart(mes: string, hojeIso: string): string | null {
   const { min, max } = faixaMesStart(hojeIso);
-  if (mes > max) {
-    return "O mês do Start não pode ser futuro: um go-live adiante bloquearia o histórico do mês atual.";
-  }
-  if (mes < min) {
-    return `O mês do Start deve ser o atual ou até ${MESES_RETROATIVOS_START} meses antes (a partir de ${min}).`;
-  }
-  return null;
+  const br = (m: string) => m.split("-").reverse().join("/");
+  return mes < min || mes > max
+    ? `Escolha um mês entre ${br(min)} e ${br(max)} (mês futuro agenda o Start para o dia 1º dele).`
+    : null;
 }

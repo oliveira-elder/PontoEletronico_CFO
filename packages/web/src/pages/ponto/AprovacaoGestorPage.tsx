@@ -35,6 +35,7 @@ import {
 } from "./solicitacaoUi";
 import { MSG_SOLICITACAO_APENAS_INFORMATIVA } from "../../utils/categoriaPonto";
 import { StartSistemaAprovacaoCard } from "./StartSistemaAprovacaoCard";
+import { StartSistemaAcompanhamentoCard } from "./StartSistemaAcompanhamentoCard";
 import { PainelRodadasFeriasRh } from "./PainelRodadasFeriasRh";
 
 /* ══════════════════════════════════════════
@@ -888,6 +889,9 @@ function etapaInicialFromUrl(
   return isRH && !isGestorArea ? "rh" : "gestor";
 }
 
+/** Filtro de tipo: o Start do Sistema (aprovação dos chefes e acompanhamento do Super Admin). */
+const TIPO_START = "START_SISTEMA";
+
 export function AprovacaoGestorPage() {
   const { user, hasRole, token } = useAuth();
   /* Ninguém decide as próprias demandas de RH (o backend também bloqueia): nas listas,
@@ -1034,6 +1038,12 @@ export function AprovacaoGestorPage() {
     setLoading(true);
     setErro("");
     try {
+      /* "Start do Sistema" não é solicitação de funcionário: mostra só os cartões do Start. */
+      if (tipo === TIPO_START) {
+        setSolicitacoes([]);
+        setTotal(0);
+        return;
+      }
       const params = new URLSearchParams({
         page: String(page),
         limit: String(limit)
@@ -1351,6 +1361,7 @@ export function AprovacaoGestorPage() {
     return (
       <div style={{ padding: 32, maxWidth: 640 }}>
         <StartSistemaAprovacaoCard />
+        <StartSistemaAcompanhamentoCard />
         <div
           style={{
             background: "#fff3cd",
@@ -2041,7 +2052,14 @@ export function AprovacaoGestorPage() {
         </div>
       )}
 
-      <StartSistemaAprovacaoCard />
+      {/* Start do Sistema: aprovação (chefes da GERTI e do RH) e acompanhamento (Super Admin).
+          Some quando o filtro é de outro tipo de solicitação. */}
+      {(!tipo || tipo === TIPO_START) && (
+        <>
+          <StartSistemaAprovacaoCard />
+          <StartSistemaAcompanhamentoCard />
+        </>
+      )}
 
       {/* ── Abas ── */}
       {etapa !== "assinaturas" && etapa !== "correcoes_rh" && etapa !== "ferias" && (
@@ -2257,6 +2275,7 @@ export function AprovacaoGestorPage() {
                     {l}
                   </option>
                 ))}
+                <option value={TIPO_START}>Start do Sistema</option>
               </select>
             )}
             <button

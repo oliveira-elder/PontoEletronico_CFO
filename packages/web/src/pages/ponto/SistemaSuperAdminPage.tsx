@@ -52,6 +52,9 @@ interface StartSolicitacao {
   observacaoSolicitante: string | null;
   createdAt: string;
   executadoEm: string | null;
+  /** Dia em que o Start vale (marco gravado). */
+  dataGoLive?: string;
+  situacao?: "AGENDADO" | "VIGENTE" | "SUBSTITUIDO" | null;
 }
 
 interface ImpactoStart {
@@ -72,6 +75,8 @@ interface ImpactoStart {
 interface StartStatus {
   dataInicioProducao: string | null;
   emProducao?: boolean;
+  /** Start aprovado para uma data que ainda não chegou. */
+  agendado?: boolean;
   faixaMes?: { min: string; max: string };
   pendente: StartSolicitacao | null;
   historico: StartSolicitacao[];
@@ -93,6 +98,9 @@ function fmtDate(iso: string) {
     return iso;
   }
 }
+
+const dataBr = (iso: string | null | undefined) =>
+  iso ? iso.slice(0, 10).split("-").reverse().join("/") : "";
 
 function mesAtualYYYYMM() {
   const d = new Date();
@@ -523,20 +531,26 @@ export function SistemaSuperAdminPage() {
         <section>
           <div
             style={{
-              background: start?.dataInicioProducao ? "rgba(6,95,70,0.06)" : "rgba(138,106,0,0.06)",
-              border: `1px solid ${start?.dataInicioProducao ? "#6ee7b7" : "#fcd34d"}`,
+              background: start?.emProducao ? "rgba(6,95,70,0.06)" : "rgba(138,106,0,0.06)",
+              border: `1px solid ${start?.emProducao ? "#6ee7b7" : "#fcd34d"}`,
               borderRadius: "var(--radius-lg)",
               padding: 16,
               marginBottom: 20
             }}
           >
             <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
-              {start?.dataInicioProducao ? "Sistema em produção" : "Fase de teste"}
+              {start?.agendado
+                ? `Start agendado para ${dataBr(start.dataInicioProducao)}`
+                : start?.dataInicioProducao
+                  ? "Sistema em produção"
+                  : "Fase de teste"}
             </div>
             <div style={{ fontSize: 13, color: "var(--ink-600)" }}>
-              {start?.dataInicioProducao
-                ? `Go-live desde ${start.dataInicioProducao}. O banco de horas recomeça nessa data; meses anteriores ficam restritos a Super Admin e RH. Férias, solicitações e cadastros permanecem.`
-                : "Ainda não houve Start. Banco de horas e histórico seguem a partir do primeiro login de cada usuário."}
+              {start?.agendado
+                ? "Até essa data nada muda: o sistema segue como hoje. Nela, o banco de horas recomeça e os meses anteriores ficam restritos a Super Admin e RH. Férias, solicitações e cadastros permanecem."
+                : start?.dataInicioProducao
+                  ? `Go-live desde ${dataBr(start.dataInicioProducao)}. O banco de horas recomeça nessa data; meses anteriores ficam restritos a Super Admin e RH. Férias, solicitações e cadastros permanecem.`
+                  : "Ainda não houve Start. Banco de horas e histórico seguem a partir do primeiro login de cada usuário."}
             </div>
           </div>
 
@@ -593,19 +607,19 @@ export function SistemaSuperAdminPage() {
               }}
             >
               <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>
-                {start?.emProducao ? "Novo go-live (excepcional)" : "Solicitar Start"}
+                {start?.dataInicioProducao ? "Trocar o go-live (excepcional)" : "Solicitar Start"}
               </h2>
               <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 14 }}>
-                Define o mês de go-live. Depois da aprovação do chefe da GERTI e de outra pessoa
-                responsável pelo RH (dupla confirmação), o banco de horas recomeça no 1º dia do mês
-                e os meses anteriores ficam restritos a Super Admin e RH.{" "}
-                <strong>Nada é apagado:</strong> férias, solicitações, cadastros e configurações
-                permanecem.
+                Define o mês de go-live (um mês futuro agenda o Start para o dia 1º dele). Depois da
+                aprovação do chefe da GERTI e de outra pessoa responsável pelo RH (dupla
+                confirmação), o banco de horas recomeça no 1º dia do mês e os meses anteriores ficam
+                restritos a Super Admin e RH. <strong>Nada é apagado:</strong> férias, solicitações,
+                cadastros e configurações permanecem.
               </p>
-              {start?.emProducao && !redefinir ? (
+              {start?.dataInicioProducao && !redefinir ? (
                 <div style={{ fontSize: 13, color: "var(--ink-600)" }}>
-                  O sistema já está em produção desde <strong>{start.dataInicioProducao}</strong>.
-                  Refazer o go-live recria o ponto de partida do banco de horas de todos.{" "}
+                  Já há um go-live definido: <strong>{dataBr(start.dataInicioProducao)}</strong>.
+                  Trocá-lo muda o ponto de partida do banco de horas de todos.{" "}
                   <button
                     type="button"
                     onClick={() => setRedefinir(true)}
@@ -618,7 +632,7 @@ export function SistemaSuperAdminPage() {
                       padding: 0
                     }}
                   >
-                    Solicitar novo go-live
+                    Trocar o go-live
                   </button>
                 </div>
               ) : (
@@ -690,8 +704,8 @@ export function SistemaSuperAdminPage() {
                       </div>
                     )}
                     <label style={{ fontSize: 12, fontWeight: 600 }}>
-                      {start?.emProducao
-                        ? "Justificativa do novo go-live (obrigatória)"
+                      {start?.dataInicioProducao
+                        ? "Justificativa da troca (obrigatória)"
                         : "Observação (opcional)"}
                       <textarea
                         value={obsStart}
@@ -715,7 +729,7 @@ export function SistemaSuperAdminPage() {
                         busyStart ||
                         !mesRef ||
                         !!impacto?.erroMes ||
-                        (!!start?.emProducao && obsStart.trim().length < 10)
+                        (!!start?.dataInicioProducao && obsStart.trim().length < 10)
                       }
                       onClick={() => void solicitarStart()}
                       style={{
@@ -760,12 +774,23 @@ export function SistemaSuperAdminPage() {
                 }}
               >
                 <div style={{ fontWeight: 600 }}>
-                  {h.mesReferencia} — {STATUS_LABEL[h.status] ?? h.status}
+                  {h.situacao === "AGENDADO"
+                    ? `Agendado para ${dataBr(h.dataGoLive)}`
+                    : h.situacao === "VIGENTE"
+                      ? `Em produção desde ${dataBr(h.dataGoLive)}`
+                      : h.situacao === "SUBSTITUIDO"
+                        ? `Go-live ${dataBr(h.dataGoLive)} — substituído`
+                        : `${h.mesReferencia} — ${STATUS_LABEL[h.status] ?? h.status}`}
                 </div>
                 <div style={{ color: "var(--ink-500)", fontSize: 12 }}>
-                  {h.solicitadoPor.name} · {fmtDate(h.createdAt)}
-                  {h.executadoEm ? ` · executado ${fmtDate(h.executadoEm)}` : ""}
+                  Solicitado por {h.solicitadoPor.name} em {fmtDate(h.createdAt)}
+                  {h.executadoEm ? ` · aprovado em ${fmtDate(h.executadoEm)}` : ""}
                 </div>
+                {h.observacaoSolicitante && (
+                  <div style={{ color: "var(--ink-500)", fontSize: 12, fontStyle: "italic" }}>
+                    {h.observacaoSolicitante}
+                  </div>
+                )}
               </div>
             ))}
           </div>
