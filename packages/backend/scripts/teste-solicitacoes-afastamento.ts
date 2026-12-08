@@ -57,6 +57,7 @@ const afs = [
 let whereSol: Record<string, unknown> = {};
 let whereAfFiltro: Record<string, unknown> = {};
 const prisma = {
+  configuracaoSistema: { findUnique: async () => null },
   solicitacao: {
     findMany: async (a: { where?: { id?: { in: string[] } } }) => {
       whereSol = (a.where ?? {}) as Record<string, unknown>;

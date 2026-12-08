@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { RelatorioFuncionariosModal } from "../../components/dashboard/RelatorioFuncionariosModal";
 import { useAuth } from "../../auth/AuthContext";
 import { api } from "../../hooks/useApi";
 import {
@@ -152,6 +153,7 @@ export function DashboardConsolidadoPage() {
     hasRole("PONTO_ADMIN");
 
   const [categoria, setCategoria] = useState<Categoria>("painel");
+  const [relatorio, setRelatorio] = useState<"pdf" | "xlsx" | null>(null);
   /* Perfil do RH: só as abas liberadas aparecem; os dados só são buscados se usados. */
   const categoriasPermitidas = CATEGORIAS.filter((c) => podeRh(`dashboard.${c.id}`));
   const usaGestao = categoriasPermitidas.some((c) =>
@@ -204,6 +206,11 @@ export function DashboardConsolidadoPage() {
       if (dataFim) params.set("dataFim", dataFim);
       const res = await api.get<AuditoriaDashboardData>(`/auditoria/dashboard?${params}`, tk);
       setAuditoriaData(res ?? null);
+      /* O servidor ajusta o início ao Start do sistema: o filtro mostra o período realmente usado. */
+      if (res?.filtro?.dataInicio && res.filtro.dataInicio !== dataInicio) {
+        setDataInicio(res.filtro.dataInicio);
+      }
+      if (res?.filtro?.dataFim && res.filtro.dataFim !== dataFim) setDataFim(res.filtro.dataFim);
     } catch (e) {
       setAuditoriaErro(
         (e as Error).message || "Não foi possível carregar os indicadores de Auditoria."
@@ -250,25 +257,56 @@ export function DashboardConsolidadoPage() {
     <div
       style={{ maxWidth: "var(--largura-pagina)", margin: "0 auto", minWidth: 0, width: "100%" }}
     >
-      <div style={{ marginBottom: 24 }}>
-        <p className="eyebrow" style={{ marginBottom: 6 }}>
-          RH / Indicadores
-        </p>
-        <h1
-          style={{
-            fontSize: "clamp(22px,3vw,28px)",
-            fontFamily: "var(--font-display)",
-            lineHeight: 1.1,
-            margin: 0
-          }}
-        >
-          Dashboard <em>Consolidado</em>
-        </h1>
-        <p style={{ fontSize: 13, color: "var(--ink-500)", marginTop: 4, marginBottom: 0 }}>
-          Indicadores de Gestão de Funcionários e Auditoria de Frequência, organizados por
-          categoria.
-        </p>
+      <div
+        style={{
+          marginBottom: 24,
+          display: "flex",
+          gap: 16,
+          alignItems: "flex-end",
+          flexWrap: "wrap"
+        }}
+      >
+        <div style={{ flex: 1, minWidth: 260 }}>
+          <p className="eyebrow" style={{ marginBottom: 6 }}>
+            RH / Indicadores
+          </p>
+          <h1
+            style={{
+              fontSize: "clamp(22px,3vw,28px)",
+              fontFamily: "var(--font-display)",
+              lineHeight: 1.1,
+              margin: 0
+            }}
+          >
+            Dashboard <em>Consolidado</em>
+          </h1>
+          <p style={{ fontSize: 13, color: "var(--ink-500)", marginTop: 4, marginBottom: 0 }}>
+            Indicadores de Gestão de Funcionários e Auditoria de Frequência, organizados por
+            categoria.
+          </p>
+        </div>
+        {podeRh("dashboard.relatorios") && (
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setRelatorio("pdf")}
+            >
+              Relatório PDF
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setRelatorio("xlsx")}
+            >
+              Planilha Excel
+            </button>
+          </div>
+        )}
       </div>
+      {relatorio && (
+        <RelatorioFuncionariosModal formatoInicial={relatorio} onClose={() => setRelatorio(null)} />
+      )}
 
       <div
         className="dashboard-categoria-nav"
@@ -356,6 +394,13 @@ export function DashboardConsolidadoPage() {
             >
               <RefreshCwIcon size={13} /> &nbsp;Atualizar
             </button>
+            {auditoriaData?.inicioProducao && (
+              <span style={{ fontSize: 12, color: "var(--ink-500)", alignSelf: "center" }}>
+                Indicadores a partir do Start do sistema (
+                {auditoriaData.inicioProducao.split("-").reverse().join("/")}). Dados anteriores são
+                do período de teste e não entram nos indicadores.
+              </span>
+            )}
             {auditoriaErro && (
               <span style={{ fontSize: 12, color: "#c8393f", alignSelf: "center" }}>
                 {auditoriaErro}

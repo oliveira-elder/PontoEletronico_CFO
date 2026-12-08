@@ -2155,10 +2155,31 @@ interface DocFeriasMeta {
   nome?: string | null;
   url: string;
   urlAssinado?: string;
+  /** Cópia registrada com o e-CNPJ do CFO no aceite do RH (documento final). */
+  urlSelado?: string;
+  registroEcnpj?: { porNome?: string; em?: string; seloVisivel?: boolean };
   assinatura?: { nome?: string; em?: string; codigo?: string };
   rejeicao?: { nome?: string; em?: string; justificativa?: string };
   prazoProrrogadoAte?: string;
 }
+
+/** Mesma regra do backend (pendenciaRegistroEcnpj): null = o RH já pode registrar com e-CNPJ. */
+export function pendenciaRegistroEcnpj(docs: DocFeriasMeta[]): string | null {
+  if (!docs.length) return "Nenhum documento enviado neste período.";
+  if (docs.every((d) => !!d.urlSelado && d.registroEcnpj?.seloVisivel)) {
+    return "Já registrado com e-CNPJ.";
+  }
+  if (!docs.some((d) => d.tipo === "AVISO") || !docs.some((d) => d.tipo === "RECIBO")) {
+    return "Falta o Aviso ou o Recibo de Férias.";
+  }
+  if (docs.some((d) => !!d.rejeicao && !d.urlAssinado)) return "Há documento rejeitado.";
+  if (docs.some((d) => !d.urlAssinado)) return "Aguardando as assinaturas do funcionário.";
+  return null;
+}
+
+/** Versão mais avançada do documento: registrada com e-CNPJ, assinada ou a original do RH. */
+export const urlDocFerias = (d: { url: string; urlAssinado?: string; urlSelado?: string }) =>
+  d.urlSelado ?? d.urlAssinado ?? d.url;
 
 const fmtBrasilia = (iso?: string) =>
   iso ? new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "";
@@ -2225,8 +2246,8 @@ export function LinksDocumentosFerias({
       {docs.map((d, i) => (
         <div key={i} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <LinkDocumentoAnexado
-            href={d.urlAssinado ?? d.url}
-            label={`Ver documento — ${d.rotulo ?? "Documento de férias"}${d.urlAssinado ? " (assinado)" : ""}`}
+            href={urlDocFerias(d)}
+            label={`Ver documento — ${d.rotulo ?? "Documento de férias"}${d.urlSelado ? " (registrado com e-CNPJ)" : d.urlAssinado ? " (assinado)" : ""}`}
             variant={d.urlAssinado ? "retorno" : "folha"}
             style={style}
           />
@@ -2234,6 +2255,12 @@ export function LinksDocumentosFerias({
             <span style={{ fontSize: 11, color: "#065f46" }}>
               ✍️ Assinado por {d.assinatura.nome} em {fmtBrasilia(d.assinatura.em)}
               {d.assinatura.codigo ? ` · código ${d.assinatura.codigo}` : ""}
+            </span>
+          )}
+          {d.registroEcnpj?.em && (
+            <span style={{ fontSize: 11, color: "#1e40af" }}>
+              Registrado com e-CNPJ do CFO em {fmtBrasilia(d.registroEcnpj.em)}
+              {d.registroEcnpj.porNome ? ` por ${d.registroEcnpj.porNome}` : ""}
             </span>
           )}
           {d.rejeicao && (
@@ -2425,7 +2452,7 @@ export function AssinarDocumentosFerias({
                 {i + 1}. {d.rotulo ?? "Documento de férias"}
               </strong>
               <a
-                href={d.urlAssinado ?? d.url}
+                href={urlDocFerias(d)}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => setAbertos((s) => marcar(s, i, true))}
@@ -2642,6 +2669,9 @@ export function BlocoDocumentosFeriasRh({
   const [obsDispensa, setObsDispensa] = useState("");
   const [erroDispensa, setErroDispensa] = useState("");
   const [gravando, setGravando] = useState(false);
+  const [registrando, setRegistrando] = useState<number | null>(null);
+  const [confirmarRegistro, setConfirmarRegistro] = useState<number | null>(null);
+  const [erroRegistro, setErroRegistro] = useState<{ ordem: number; msg: string } | null>(null);
   const status = s.status ?? "";
   if (
     s.tipo !== "FERIAS" ||
@@ -2742,6 +2772,106 @@ export function BlocoDocumentosFeriasRh({
   }
 
   const primeiroDispensado = !!dispensaDoPeriodo(meta, 1);
+
+  async function registrarEcnpj(ordem: number) {
+    setRegistrando(ordem);
+    setErroRegistro(null);
+    try {
+      await api.post(
+        `/auditoria/rh/solicitacoes/${s.id}/ferias/periodos/${ordem}/registrar-ecnpj`,
+        {}
+      );
+      setConfirmarRegistro(null);
+      onAtualizado();
+    } catch (e) {
+      setErroRegistro({ ordem, msg: (e as Error).message || "Não foi possível registrar." });
+    } finally {
+      setRegistrando(null);
+    }
+  }
+
+  /** Aceite do RH: só depois de todas as assinaturas o período é registrado com o e-CNPJ do CFO. */
+  const blocoRegistro = (ordem: number, docs: DocFeriasMeta[]) => {
+    const registrado =
+      docs.length > 0 && docs.every((d) => !!d.urlSelado && d.registroEcnpj?.seloVisivel);
+    /* Registro anterior ao selo visível do CFO: pode ser refeito (o arquivo antigo é mantido). */
+    const semSeloVisivel = !registrado && docs.length > 0 && docs.every((d) => !!d.urlSelado);
+    if (registrado) {
+      const r = docs.find((d) => d.registroEcnpj?.em)?.registroEcnpj;
+      return (
+        <div style={{ marginTop: 6, fontSize: 12, color: "#1e40af", fontWeight: 600 }}>
+          Registrado com e-CNPJ do CFO{r?.em ? ` em ${fmtBrasilia(r.em)}` : ""}
+          {r?.porNome ? ` por ${r.porNome}` : ""} · o RH pode baixar em “Ver”.
+        </div>
+      );
+    }
+    if (status !== "APROVADA" || pendenciaRegistroEcnpj(docs)) return null;
+    return (
+      <div
+        style={{
+          marginTop: 8,
+          padding: "8px 10px",
+          borderRadius: "var(--radius-md)",
+          background: "rgba(37,99,235,0.06)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 6,
+          fontSize: 12
+        }}
+      >
+        {confirmarRegistro === ordem ? (
+          <>
+            <span style={{ color: "var(--ink-700)", lineHeight: 1.5 }}>
+              Confira o conteúdo de cada documento assinado. Ao confirmar, os documentos deste
+              período recebem o certificado digital (e-CNPJ) do CFO e passam a valer como documento
+              institucional. Só o RH poderá baixá-los.
+            </span>
+            <span style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={registrando === ordem}
+                onClick={() => void registrarEcnpj(ordem)}
+              >
+                {registrando === ordem ? "Registrando…" : "Confirmar registro"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={registrando === ordem}
+                onClick={() => setConfirmarRegistro(null)}
+              >
+                Cancelar
+              </button>
+            </span>
+          </>
+        ) : (
+          <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ color: "var(--ink-700)" }}>
+              {semSeloVisivel
+                ? "Registro anterior sem o selo visível do CFO na página."
+                : "Todos os documentos foram assinados pelo funcionário."}
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setErroRegistro(null);
+                setConfirmarRegistro(ordem);
+              }}
+            >
+              {semSeloVisivel
+                ? "Registrar novamente com selo visível"
+                : "Conferir e registrar com e-CNPJ"}
+            </button>
+          </span>
+        )}
+        {erroRegistro?.ordem === ordem && (
+          <span style={{ color: "var(--red)" }}>{erroRegistro.msg}</span>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -2931,7 +3061,7 @@ export function BlocoDocumentosFeriasRh({
                             <span style={{ flex: 1 }} />
                             {d && (
                               <a
-                                href={d.urlAssinado ?? d.url}
+                                href={urlDocFerias(d)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="btn btn-ghost btn-sm"
@@ -2962,6 +3092,7 @@ export function BlocoDocumentosFeriasRh({
                           </div>
                         );
                       })}
+                      {blocoRegistro(ordem, docs)}
                       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 4 }}>
                         <button
                           type="button"

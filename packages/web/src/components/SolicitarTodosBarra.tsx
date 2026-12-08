@@ -250,13 +250,14 @@ function ConfirmarSolicitacaoTodosModal({
   );
 }
 
-/** Barra "Solicitar a todos": Endereço | Dependentes | Formação Acadêmica | Cursos. */
+/** Barra "Solicitar a todos": Endereço | Dependentes | Formação Acadêmica | Cursos | Contatos. */
 /** Função do Perfil do RH de cada botão "Solicitar a todos". */
 export const FUNCAO_SOLICITAR_TODOS: Record<TipoRequerimento, string> = {
   ENDERECO: "gestao.solicitar-todos.endereco",
   DEPENDENTES: "gestao.solicitar-todos.dependentes",
   FORMACAO_ACADEMICA: "gestao.solicitar-todos.formacao",
-  CAPACITACOES: "gestao.solicitar-todos.cursos"
+  CAPACITACOES: "gestao.solicitar-todos.cursos",
+  CONTATOS_EMERGENCIA: "gestao.solicitar-todos.contatos-emergencia"
 };
 
 export function SolicitarTodosBarra({

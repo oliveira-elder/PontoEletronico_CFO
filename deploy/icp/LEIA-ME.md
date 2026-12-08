@@ -1,29 +1,27 @@
 # Certificado e-CNPJ A1 (ICP-Brasil)
 
-Esta pasta é montada somente-leitura no backend (`/app/deploy/icp`). Nada daqui vai para o git,
-exceto este arquivo.
+O certificado **não fica nesta pasta nem no projeto**. Ela só guarda estas instruções.
 
-## O que colocar
+## Onde fica
 
-| Arquivo     | Conteúdo                                                               |
-| ----------- | ---------------------------------------------------------------------- |
-| `ecnpj.pfx` | Certificado e-CNPJ A1 do CFO (arquivo .pfx / .p12 com a chave privada) |
-| `senha.txt` | Somente a senha do certificado, em uma linha, sem espaços extras       |
+- Servidor: `ponto-cfo` (192.168.161.50).
+- Arquivo: `/etc/ponto-cfo/icp/eCNPJ_CFO_val_04-12-2027.pfx`, dono `root`, permissão `600`
+  (pasta `700`). O backend roda como root no container e o lê em `/run/secrets/icp` (somente leitura).
+- `.env` da raiz: apenas `ICP_A1_PFX_PATH` (caminho dentro do container) e `ICP_A1_PFX_PASSPHRASE`
+  (a senha, entre aspas simples). Nunca o conteúdo do certificado.
 
-Permissões sugeridas no servidor: `chmod 600 ecnpj.pfx senha.txt`.
+## Regras
 
-## Depois de colocar os arquivos
+- Não copiar o arquivo para máquina local, homologação ou repositório; enviar direto ao servidor e
+  apagar cópias de trânsito.
+- `.env` e `deploy/icp/*` estão no `.gitignore`.
+- Qualquer suspeita de exposição da chave: avisar o responsável (GERTI) e revogar o certificado.
+
+## Depois de instalar
 
 ```
 docker compose up -d backend
 ```
 
-## O que passa a funcionar
-
-- AFD e AEJ saem com o `.p7s` (CAdES destacado, política AD-RB v2.3 da ICP-Brasil).
-- Os PDFs do Espelho de Ponto recebem o selo institucional (PAdES).
-- Configurações → Institucional mostra a validade e o titular do certificado.
-
-## Outros nomes ou caminhos
-
-Defina `ICP_A1_PFX_PATH` e `ICP_A1_PFX_PASSPHRASE_FILE` no `.env` da raiz (caminhos dentro do container).
+Configurações → Instituição mostra a validade e o titular. AFD/AEJ saem com o `.p7s` e os PDFs do
+Espelho de Ponto recebem o selo institucional (PAdES).

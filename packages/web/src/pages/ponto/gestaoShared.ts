@@ -69,6 +69,14 @@ export const GRAU_ESCOLARIDADE_OPCOES = [
   "Doutorado"
 ];
 
+/** Contato de emergência — ex.: Diogo / Esposo / 61 9 8112-9319. */
+export interface ContatoEmergencia {
+  id?: string;
+  nome: string;
+  parentesco: string;
+  telefone: string;
+}
+
 export interface Dependente {
   id?: string;
   nome: string;
@@ -146,7 +154,7 @@ export interface Funcionario {
     respondidoEm?: string | null;
   } | null;
   requerimentosCadastro?: {
-    tipo: "DEPENDENTES" | "FORMACAO_ACADEMICA" | "CAPACITACOES";
+    tipo: "DEPENDENTES" | "FORMACAO_ACADEMICA" | "CAPACITACOES" | "CONTATOS_EMERGENCIA";
     status: string;
     criadoEm: string;
     respondidoEm?: string | null;
@@ -174,6 +182,7 @@ export interface Funcionario {
   emailPessoal?: string | null;
   telefone?: string | null;
   dependentes?: Dependente[];
+  contatosEmergencia?: ContatoEmergencia[];
 
   // ── Jornada / características (RH) ──
   atividade?: Atividade | null;
@@ -457,6 +466,17 @@ export function formatTelefone(value: string): string {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
+/** Telefone de emergência no padrão "61 9 8112-9319" (celular) ou "61 3333-4444" (fixo). */
+export function formatTelefoneEmergencia(value: string): string {
+  const d = value.replace(/\D/g, "").slice(0, 11);
+  if (d.length <= 2) return d;
+  if (d.length <= 10) {
+    const n = d.slice(2);
+    return `${d.slice(0, 2)} ${n.length > 4 ? `${n.slice(0, 4)}-${n.slice(4)}` : n}`;
+  }
+  return `${d.slice(0, 2)} ${d[2]} ${d.slice(3, 7)}-${d.slice(7)}`;
+}
+
 /** RG: números corridos, sem pontuação, até 15 dígitos. */
 export function formatRg(value: string): string {
   return value.replace(/\D/g, "").slice(0, 15);
@@ -528,6 +548,7 @@ export const FORM_VAZIO = {
   emailPessoal: "",
   telefone: "",
   dependentes: [] as Dependente[],
+  contatosEmergencia: [] as ContatoEmergencia[],
 
   // Jornada / características
   atividade: "" as Atividade | "",
@@ -625,6 +646,11 @@ export function formFromFuncionario(f: Funcionario): FuncionarioFormState {
     dependentes: (f.dependentes ?? []).map((d) => ({
       ...d,
       dataNascimento: dataOuVazio(d.dataNascimento)
+    })),
+    contatosEmergencia: (f.contatosEmergencia ?? []).map((c) => ({
+      nome: c.nome,
+      parentesco: c.parentesco,
+      telefone: formatTelefoneEmergencia(c.telefone)
     })),
 
     atividade: f.atividade ?? "",

@@ -130,9 +130,9 @@ export function StartSistemaAprovacaoCard() {
           </p>
           <p style={{ fontSize: 12, color: "var(--ink-600)", marginBottom: 12 }}>
             Ao concluir a aprovação (RH): o banco de horas de todos recomeça no 1º dia do mês e os
-            meses anteriores ficam restritos a Super Admin e RH. Nada é apagado: férias,
-            solicitações, cadastros e configurações permanecem. Quem solicitou ou aprovou a etapa
-            anterior não decide a seguinte.
+            meses anteriores ficam restritos a Super Admin. Nada é apagado: férias, solicitações,
+            cadastros e configurações permanecem. Quem solicitou ou aprovou a etapa anterior não
+            decide a seguinte.
           </p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button

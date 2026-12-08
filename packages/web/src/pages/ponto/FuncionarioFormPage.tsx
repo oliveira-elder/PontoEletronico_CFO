@@ -31,6 +31,7 @@ import {
   FORM_VAZIO,
   formatCpf,
   formatTelefone,
+  formatTelefoneEmergencia,
   formatRg,
   emailInstitucional,
   formFromFuncionario,
@@ -2057,6 +2058,14 @@ export function FuncionarioFormPage() {
       contratoTermino: form.contratoTermino || null,
       bolsaAuxilio: bolsaAuxilio || null,
       dependentes: form.dependentes.filter((d) => d.nome.trim()),
+      /* Alta Administração não tem contatos de emergência. */
+      ...(form.categoria !== "ALTA_ADMINISTRACAO"
+        ? {
+            contatosEmergencia: form.contatosEmergencia.filter(
+              (c) => c.nome.trim() || c.parentesco.trim() || c.telefone.trim()
+            )
+          }
+        : {}),
       formacoesAcademicas: form.formacoesAcademicas.filter((f) => f.curso.trim()),
       capacitacoes: form.capacitacoes.filter((c) => c.nome.trim())
     };
@@ -2649,6 +2658,123 @@ export function FuncionarioFormPage() {
             style={{ ...fieldStyle, resize: "vertical", minHeight: 40, lineHeight: 1.45 }}
           />
         </div>
+
+        {/* Contatos de emergência: logo abaixo de Observações, para ficar à vista. */}
+        {!catAltaAdm && (
+          <div style={{ marginBottom: 24 }}>
+            {cabecalhoComRequerimento("Contatos de emergência", "CONTATOS_EMERGENCIA")}
+            {form.contatosEmergencia.length > 0 && !isMobile && (
+              <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
+                <div style={{ flex: 2 }}>
+                  <FieldLabel>Nome</FieldLabel>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <FieldLabel>Parentesco</FieldLabel>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <FieldLabel>Telefone</FieldLabel>
+                </div>
+                <div style={{ width: 32, flexShrink: 0 }} />
+              </div>
+            )}
+            {form.contatosEmergencia.map((c, idx) => {
+              const muda = (campo: "nome" | "parentesco" | "telefone", valor: string) =>
+                setForm((f) => ({
+                  ...f,
+                  contatosEmergencia: f.contatosEmergencia.map((x, i) =>
+                    i === idx ? { ...x, [campo]: valor } : x
+                  )
+                }));
+              return (
+                <div
+                  key={idx}
+                  style={{
+                    display: "flex",
+                    flexWrap: isMobile ? "wrap" : "nowrap",
+                    gap: 8,
+                    marginBottom: 8,
+                    alignItems: "center"
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={c.nome}
+                    placeholder="Nome (ex.: Diogo)"
+                    aria-label="Nome do contato de emergência"
+                    onChange={(e) => muda("nome", e.target.value)}
+                    style={{ ...fieldStyle, flex: 2, minWidth: isMobile ? "100%" : 0 }}
+                  />
+                  <input
+                    type="text"
+                    value={c.parentesco}
+                    placeholder="Parentesco (ex.: Esposo)"
+                    aria-label="Parentesco"
+                    onChange={(e) => muda("parentesco", e.target.value)}
+                    style={{ ...fieldStyle, flex: 1 }}
+                  />
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={c.telefone}
+                    placeholder="61 9 8112-9319"
+                    aria-label="Telefone do contato de emergência"
+                    onChange={(e) => muda("telefone", formatTelefoneEmergencia(e.target.value))}
+                    style={{ ...fieldStyle, flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        contatosEmergencia: f.contatosEmergencia.filter((_, i) => i !== idx)
+                      }))
+                    }
+                    aria-label="Remover contato de emergência"
+                    style={{
+                      padding: 8,
+                      borderRadius: "var(--radius-md)",
+                      border: "1px solid rgba(200,57,63,0.25)",
+                      background: "transparent",
+                      color: "var(--red)",
+                      cursor: "pointer",
+                      display: "flex",
+                      flexShrink: 0
+                    }}
+                  >
+                    <TrashIcon size={14} />
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() =>
+                setForm((f) => ({
+                  ...f,
+                  contatosEmergencia: [
+                    ...f.contatosEmergencia,
+                    { nome: "", parentesco: "", telefone: "" }
+                  ]
+                }))
+              }
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "7px 12px",
+                borderRadius: "var(--radius-md)",
+                border: "1px dashed rgba(122,30,38,0.28)",
+                background: "transparent",
+                color: "var(--burgundy-600)",
+                cursor: "pointer",
+                fontSize: 12,
+                fontWeight: 600
+              }}
+            >
+              <PlusIcon size={13} /> Adicionar contato de emergência
+            </button>
+          </div>
+        )}
 
         {catEmpregado && (
           <div style={{ marginBottom: 24 }}>

@@ -104,6 +104,11 @@ export const ATALHOS_EVENTO: Record<string, AtalhoEvento> = {
     label: "Solicitações — Férias",
     caminho: "Solicitações → aba Férias (assinar documentos)"
   },
+  FERIAS_REGISTRADA_ECNPJ: {
+    path: "/ponto/solicitacoes",
+    label: "Solicitações — Férias",
+    caminho: "Solicitações → aba Férias"
+  },
   FERIAS_REAGENDAR: {
     path: "/ponto/solicitacoes",
     label: "Solicitações — Férias",

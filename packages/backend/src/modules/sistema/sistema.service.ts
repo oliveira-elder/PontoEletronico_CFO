@@ -960,7 +960,7 @@ export class SistemaService {
       (agendado
         ? `O Start foi agendado: o sistema entra em produção em ${diaMarco.split("-").reverse().join("/")}. Até lá nada muda. Nessa data, `
         : `O sistema de ponto entrou em produção em ${diaMarco.split("-").reverse().join("/")}. A partir dela, `) +
-        "o banco de horas recomeça (os saldos anteriores deixam de contar) e os meses anteriores ficam restritos a Super Administradores e ao RH. " +
+        "o banco de horas recomeça (os saldos anteriores deixam de contar) e os meses anteriores ficam restritos a Super Administradores. " +
         "Nada é apagado: férias, solicitações e cadastros permanecem.",
       dests
     );

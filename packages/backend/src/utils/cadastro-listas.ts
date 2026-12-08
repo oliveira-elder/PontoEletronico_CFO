@@ -2,6 +2,12 @@ import { Prisma, TipoRequerimentoCadastro } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient;
 
+export type ContatoEmergenciaInput = {
+  nome: string;
+  parentesco: string;
+  telefone: string;
+};
+
 export type DependenteInput = { nome: string; cpf?: string | null; dataNascimento?: string | null };
 export type FormacaoAcademicaInput = {
   grauEscolaridade?: string | null;
@@ -60,6 +66,40 @@ export async function syncCapacitacoes(
   }
 }
 
+/** Confere os contatos de emergência: nome, parentesco e telefone com DDD (10 ou 11 dígitos). */
+export function erroContatosEmergencia(contatos: ContatoEmergenciaInput[]): string | null {
+  for (const [i, c] of contatos.entries()) {
+    const n = i + 1;
+    if (!c.nome?.trim()) return `Contato de emergência ${n}: informe o nome.`;
+    if (!c.parentesco?.trim()) return `Contato de emergência ${n}: informe o parentesco.`;
+    const d = (c.telefone ?? "").replace(/\D/g, "");
+    if (d.length < 10 || d.length > 11) {
+      return `Contato de emergência ${n}: informe o telefone com DDD (ex.: 61 9 8112-9319).`;
+    }
+  }
+  return null;
+}
+
+/** Substitui os contatos de emergência do funcionário (undefined = não mexe). */
+export async function syncContatosEmergencia(
+  tx: Tx,
+  funcionarioId: string,
+  contatos?: ContatoEmergenciaInput[]
+) {
+  if (contatos === undefined) return;
+  await tx.contatoEmergencia.deleteMany({ where: { funcionarioId } });
+  if (contatos.length) {
+    await tx.contatoEmergencia.createMany({
+      data: contatos.map((c) => ({
+        funcionarioId,
+        nome: c.nome.trim(),
+        parentesco: c.parentesco.trim(),
+        telefone: c.telefone.replace(/\D/g, "")
+      }))
+    });
+  }
+}
+
 export async function syncDependentes(
   tx: Tx,
   funcionarioId: string,
@@ -101,3 +141,6 @@ export const CATEGORIAS_REQUERIMENTO_CADASTRO = [
   "ASSESSOR",
   "ALTA_ADMINISTRACAO"
 ] as const;
+
+/** Contatos de emergência valem para todos, exceto a Alta Administração (como no cadastro). */
+export const requerimentoSoContatos = (tipo: string) => tipo === "CONTATOS_EMERGENCIA";

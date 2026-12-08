@@ -7,7 +7,7 @@ import { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { join } from "path";
 import express from "express";
-import { assinaturaValida } from "./utils/uploads-assinados";
+import { assinaturaValida, ehDocumentoAssinado } from "./utils/uploads-assinados";
 
 async function bootstrap(): Promise<void> {
   /* Desabilitamos o bodyParser padrão para configurar limite maior (fotos mobile) */
@@ -30,6 +30,14 @@ async function bootstrap(): Promise<void> {
   /* /uploads só é entregue com link assinado (emitido nas respostas da API a quem tem permissão). */
   app.use("/uploads", (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const caminho = `/uploads${decodeURIComponent(req.path)}`;
+    /* Documentos assinados nunca saem por aqui: só no visualizador (com login) ou no download do RH. */
+    if (ehDocumentoAssinado(caminho)) {
+      res.status(403).json({
+        statusCode: 403,
+        message: "Documento disponível apenas para visualização no sistema."
+      });
+      return;
+    }
     if (!assinaturaValida(caminho, req.query.e, req.query.s)) {
       res.status(403).json({ statusCode: 403, message: "Link de arquivo inválido ou expirado." });
       return;

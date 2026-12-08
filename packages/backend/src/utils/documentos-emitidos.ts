@@ -9,7 +9,11 @@ import type { PrismaClient } from "@prisma/client";
  * permite validar, por upload, qualquer documento emitido (ciclo de banco de horas, ciência de
  * atestado, documentos de férias assinados), além do Espelho, comprovantes e AFD/AEJ.
  */
-export type TipoDocumentoEmitido = "CICLO_BANCO_HORAS" | "CIENCIA_ATESTADO" | "FERIAS_ASSINADO";
+export type TipoDocumentoEmitido =
+  | "CICLO_BANCO_HORAS"
+  | "CIENCIA_ATESTADO"
+  | "FERIAS_ASSINADO"
+  | "FERIAS_SELADO";
 
 type Db = Pick<PrismaClient, "documentoEmitido">;
 

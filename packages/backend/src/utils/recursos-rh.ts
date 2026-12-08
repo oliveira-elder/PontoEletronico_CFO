@@ -77,6 +77,12 @@ export const ABAS_RH: AbaRh[] = [
     rotulo: "Solicitações e Aprovações",
     funcoes: []
   },
+  {
+    chave: "dashboard.relatorios",
+    pagina: "dashboard",
+    rotulo: "Relatórios de Funcionários (PDF e Excel)",
+    funcoes: []
+  },
 
   /* ── Gestão ── */
   {
@@ -99,7 +105,7 @@ export const ABAS_RH: AbaRh[] = [
       f(
         "gestao.funcionarios.requerimento",
         "Requerimento individual",
-        "Pedir ao funcionário endereço, dependentes, formação ou cursos."
+        "Pedir ao funcionário endereço, dependentes, formação, cursos ou contatos de emergência."
       )
     ]
   },
@@ -127,6 +133,11 @@ export const ABAS_RH: AbaRh[] = [
         "gestao.solicitar-todos.cursos",
         "Cursos/Capacitações",
         "Enviar o requerimento de cursos a todos."
+      ),
+      f(
+        "gestao.solicitar-todos.contatos-emergencia",
+        "Contatos de emergência",
+        "Enviar o requerimento de contatos de emergência a todos (exceto a Alta Administração)."
       )
     ]
   },

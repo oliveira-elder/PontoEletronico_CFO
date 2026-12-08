@@ -79,3 +79,52 @@ export function erroMesStart(mes: string, hojeIso: string): string | null {
     ? `Escolha um mês entre ${br(min)} e ${br(max)} (mês futuro agenda o Start para o dia 1º dele).`
     : null;
 }
+
+/* ─── Indicadores (Dashboard, Painel de Demandas): só dados a partir do Start vigente ─── */
+
+/** Início do período ajustado ao Start (AAAA-MM-DD): nada antes do go-live. */
+export const pisoStart = (inicio: string, goLive: string | null): string =>
+  goLive && inicio < goLive ? goLive : inicio;
+
+/** Filtro de PeriodoPonto (mes/ano) a partir do mês do Start; sem Start, não filtra. */
+export function periodoDesdeStart(goLive: string | null): {
+  OR?: Array<{ ano: { gt: number } } | { ano: number; mes: { gte: number } }>;
+} {
+  if (!goLive) return {};
+  const ano = Number(goLive.slice(0, 4));
+  const mes = Number(goLive.slice(5, 7));
+  return { OR: [{ ano: { gt: ano } }, { ano, mes: { gte: mes } }] };
+}
+
+/** Mês (AAAA-MM) é do período de produção (igual ou posterior ao mês do Start)? */
+export const mesEmProducao = (mes: string, goLive: string | null): boolean =>
+  !goLive || mes >= goLive.slice(0, 7);
+
+/** Etapas em aberto de uma solicitação (filas de chefe/RH e contadores). */
+export const STATUS_SOLICITACAO_ABERTOS = [
+  "PENDENTE",
+  "AGUARDANDO_RH",
+  "AGUARDANDO_GESTOR_RH",
+  "AGUARDANDO_DOCUMENTO_FUNCIONARIO",
+  "DEVOLVIDA"
+] as const;
+
+/**
+ * Filtro (Prisma, para usar em AND) que tira das filas e contagens as pendências do período de
+ * teste: solicitação em aberto, criada antes do Start e que só trata de datas anteriores a ele.
+ * Nada é apagado nem alterado. Fica: tudo que não está em aberto, o que foi criado a partir do
+ * Start e o que trata de data a partir dele (ex.: férias futuras pedidas antes do Start).
+ */
+export function semPendenciaDeTeste(goLive: string | null): Record<string, unknown> {
+  if (!goLive) return {};
+  const desde = new Date(`${goLive}T00:00:00-03:00`);
+  return {
+    OR: [
+      { status: { notIn: [...STATUS_SOLICITACAO_ABERTOS] } },
+      { createdAt: { gte: desde } },
+      { dataReferencia: { gte: desde } },
+      { dataInicio: { gte: desde } },
+      { dataFim: { gte: desde } }
+    ]
+  };
+}

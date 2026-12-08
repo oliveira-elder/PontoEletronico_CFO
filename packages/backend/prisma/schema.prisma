@@ -696,6 +696,7 @@ enum TipoRequerimentoCadastro {
   DEPENDENTES
   FORMACAO_ACADEMICA
   CAPACITACOES
+  CONTATOS_EMERGENCIA
 }
 
 /// Requerimento de cadastro por tipo — mesmo fluxo do RequerimentoEndereco: o RH solicita
@@ -826,15 +827,17 @@ model Funcionario {
   dataDesligamento                   DateTime?                        @db.Date
 
   // ── Dados pessoais (RH) ──────────────────────────────────────────────
-  rg             String?
-  rgOrgaoEmissor String?
-  rgUf           String?
-  rgDataEmissao  DateTime?    @db.Date
-  raca           String?
-  genero         String?
-  emailPessoal   String?
-  telefone       String?
-  dependentes    Dependente[]
+  rg                 String?
+  rgOrgaoEmissor     String?
+  rgUf               String?
+  rgDataEmissao      DateTime?           @db.Date
+  raca               String?
+  genero             String?
+  emailPessoal       String?
+  telefone           String?
+  dependentes        Dependente[]
+  /// Contatos de emergência (exceto Alta Administração): quantos forem necessários.
+  contatosEmergencia ContatoEmergencia[]
 
   // ── Jornada / características (RH) ───────────────────────────────────
   atividade                AtividadeTipo?
@@ -904,6 +907,20 @@ model Funcionario {
 }
 
 /// Dependentes (filhos) do funcionário — lista estruturada (N por funcionário).
+/// Contato de emergência do funcionário — ex.: Diogo / Esposo / 61 9 8112-9319.
+model ContatoEmergencia {
+  id            String      @id @default(cuid())
+  funcionarioId String
+  nome          String
+  parentesco    String
+  /// Só dígitos (DDD + número, 10 ou 11 dígitos).
+  telefone      String
+  funcionario   Funcionario @relation(fields: [funcionarioId], references: [id], onDelete: Cascade)
+  createdAt     DateTime    @default(now())
+
+  @@index([funcionarioId])
+}
+
 model Dependente {
   id             String      @id @default(cuid())
   funcionarioId  String

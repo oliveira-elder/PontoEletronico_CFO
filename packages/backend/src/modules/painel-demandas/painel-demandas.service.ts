@@ -1,4 +1,9 @@
 import { proximoFimContrato, ROTULO_ORIGEM_FIM_CONTRATO } from "../../utils/fim-contrato";
+import {
+  getDataInicioProducao,
+  periodoDesdeStart,
+  semPendenciaDeTeste
+} from "../../utils/inicio-producao";
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { dataCivilISO, hojeBrasiliaISO } from "../../utils/horario-brasilia";
@@ -69,7 +74,9 @@ export class PainelDemandasService {
             "AGUARDANDO_DOCUMENTO_FUNCIONARIO"
           ]
         },
-        funcionario: { ativo: true }
+        funcionario: { ativo: true },
+        /* Pendências do período de teste (antes do Start) não viram demanda. */
+        AND: [semPendenciaDeTeste(await getDataInicioProducao(this.prisma))]
       },
       orderBy: { createdAt: "asc" },
       select: {
@@ -122,7 +129,11 @@ export class PainelDemandasService {
     const folhas = await this.prisma.assinaturaQuadro.findMany({
       where: {
         status: { in: ["PENDENTE_FUNCIONARIO", "PENDENTE_GESTOR"] },
-        periodo: { funcionario: { ativo: true } }
+        /* Meses anteriores ao Start são de teste: não viram demanda. */
+        periodo: {
+          funcionario: { ativo: true },
+          ...periodoDesdeStart(await getDataInicioProducao(this.prisma))
+        }
       },
       orderBy: [{ periodo: { ano: "asc" } }, { periodo: { mes: "asc" } }],
       select: {

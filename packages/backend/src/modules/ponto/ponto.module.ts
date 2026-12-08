@@ -6,6 +6,7 @@ import { ConfigController } from "./config.controller";
 import { ConfigBrandingController } from "./config-branding.controller";
 import { ConfigService } from "./config.service";
 import { GestaoController } from "./gestao.controller";
+import { DocumentosArquivoController } from "./documentos-arquivo.controller";
 import { GestaoService } from "./gestao.service";
 import { FotoService } from "./foto.service";
 import { SeloIcpModule } from "../selo-icp/selo-icp.module";
@@ -19,7 +20,13 @@ import { NotificacaoModule } from "../notificacao/notificacao.module";
 
 @Module({
   imports: [PrismaModule, HttpModule, ApiServidoraModule, NotificacaoModule, SeloIcpModule],
-  controllers: [PontoController, ConfigController, ConfigBrandingController, GestaoController],
+  controllers: [
+    PontoController,
+    ConfigController,
+    ConfigBrandingController,
+    GestaoController,
+    DocumentosArquivoController
+  ],
   providers: [
     PontoService,
     ConfigService,

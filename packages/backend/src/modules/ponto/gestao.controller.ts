@@ -99,6 +99,14 @@ export class GestaoController {
     return this.gestaoService.listFuncionarios();
   }
 
+  /** Relatórios de funcionários (PDF/Excel) do Dashboard: dados pessoais, só RH. */
+  @RecursoRh("dashboard.relatorios")
+  @Get("relatorio-funcionarios")
+  @Roles("ponto-admin", "PONTO_ADMIN", "RH_AUDITORIA")
+  getRelatorioFuncionarios() {
+    return this.gestaoService.getRelatorioFuncionarios();
+  }
+
   @RecursoRh("dashboard.visao-geral", "dashboard.perfil-diversidade", "dashboard.alertas-eventos")
   @Get("dashboard")
   @Roles("ponto-admin", "PONTO_ADMIN", "RH_AUDITORIA")
@@ -125,6 +133,7 @@ export class GestaoController {
       modoHomeOffice?: boolean;
       modoHibridoLocal?: boolean;
       dependentes?: { nome: string; cpf?: string | null; dataNascimento?: string | null }[];
+      contatosEmergencia?: { nome: string; parentesco: string; telefone: string }[];
       formacoesAcademicas?: {
         grauEscolaridade?: string | null;
         curso: string;
@@ -167,6 +176,7 @@ export class GestaoController {
         substitutoDataFim: string | null;
         isManager: boolean;
         dependentes: { nome: string; cpf?: string | null; dataNascimento?: string | null }[];
+        contatosEmergencia: { nome: string; parentesco: string; telefone: string }[];
         formacoesAcademicas: {
           grauEscolaridade?: string | null;
           curso: string;
@@ -329,7 +339,8 @@ export class GestaoController {
   @RecursoRh(
     "gestao.solicitar-todos.dependentes",
     "gestao.solicitar-todos.formacao",
-    "gestao.solicitar-todos.cursos"
+    "gestao.solicitar-todos.cursos",
+    "gestao.solicitar-todos.contatos-emergencia"
   )
   @Post("requerimento-cadastro/:tipo/todos")
   @Roles("ponto-admin", "PONTO_ADMIN", "RH_AUDITORIA")
@@ -337,11 +348,12 @@ export class GestaoController {
     @Param("tipo") tipo: string,
     @Request() req: { user: { sub: string; roles: string[]; isSuperAdmin?: boolean } }
   ) {
-    /* A rota serve aos três tipos: exige a função do tipo enviado. */
+    /* A rota serve a todos os tipos: exige a função do tipo enviado. */
     const funcaoPorTipo: Record<string, string> = {
       DEPENDENTES: "gestao.solicitar-todos.dependentes",
       FORMACAO_ACADEMICA: "gestao.solicitar-todos.formacao",
-      CAPACITACOES: "gestao.solicitar-todos.cursos"
+      CAPACITACOES: "gestao.solicitar-todos.cursos",
+      CONTATOS_EMERGENCIA: "gestao.solicitar-todos.contatos-emergencia"
     };
     if (funcaoPorTipo[tipo]) {
       await exigirRecursoRh(

@@ -87,6 +87,19 @@ export function VisualizadorPdfProtegido({
     };
   }, [caminho]);
 
+  /* Esc fecha o visualizador. */
+  useEffect(() => {
+    const aoTeclar = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", aoTeclar, true);
+    return () => window.removeEventListener("keydown", aoTeclar, true);
+  }, [onClose]);
+
   /* Desfoque NO COMANDO de captura (não depois): o navegador não vê o print, então o desfoque é
      aplicado direto no DOM assim que a tecla é pressionada, antes de o sistema tirar a imagem.
      Cobre PrintScreen, Win+Shift+S (recorte), Cmd+Shift+3/4/5 (Mac) e a tecla Win/Cmd isolada. */
@@ -185,7 +198,13 @@ export function VisualizadorPdfProtegido({
           Fechar
         </button>
       </div>
-      <div style={{ flex: 1, overflow: "auto", padding: 16 }}>
+      {/* Clicar fora do documento (no fundo escuro) fecha o visualizador. */}
+      <div
+        style={{ flex: 1, overflow: "auto", padding: 16 }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
         <div
           ref={areaRef}
           style={{

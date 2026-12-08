@@ -36,7 +36,14 @@ import {
   dataCivilPeriodo
 } from "../../utils/horario-brasilia";
 import { appendObservacao, criarObservacaoAjuste } from "../../utils/registro-observacoes";
-import { assertMesAposGoLive, getDataInicioProducao } from "../../utils/inicio-producao";
+import {
+  assertMesAposGoLive,
+  getDataInicioProducao,
+  mesEmProducao,
+  periodoDesdeStart,
+  pisoStart,
+  semPendenciaDeTeste
+} from "../../utils/inicio-producao";
 import { inicioAtividadesUsuario } from "../../utils/inicio-atividades";
 import {
   resolverJornadaHistoricoContexto,
@@ -150,6 +157,36 @@ function semAssinaturaFerias(meta: Record<string, unknown>): Record<string, unkn
 }
 
 const fmtDataBr = (iso: string) => iso.split("-").reverse().join("/");
+
+/**
+ * Por que os documentos de um período ainda não podem ser registrados com e-CNPJ (null = podem):
+ * exige Aviso e Recibo, todos os documentos enviados assinados, nenhum rejeitado e nada já registrado.
+ */
+export function pendenciaRegistroEcnpj(
+  docs: Array<{
+    tipo?: unknown;
+    urlAssinado?: unknown;
+    urlSelado?: unknown;
+    rejeicao?: unknown;
+    registroEcnpj?: { seloVisivel?: boolean };
+  }>
+): string | null {
+  if (!docs.length) return "Nenhum documento enviado neste período.";
+  /* Registro antigo, sem o selo visível do CFO, pode ser refeito (o arquivo anterior é mantido). */
+  if (docs.every((d) => !!d.urlSelado && d.registroEcnpj?.seloVisivel)) {
+    return "Os documentos deste período já foram registrados com e-CNPJ.";
+  }
+  if (!docs.some((d) => d.tipo === "AVISO") || !docs.some((d) => d.tipo === "RECIBO")) {
+    return "O período precisa do Aviso e do Recibo de Férias antes do registro.";
+  }
+  if (docs.some((d) => !!d.rejeicao && !d.urlAssinado)) {
+    return "Há documento rejeitado pelo funcionário: corrija e reenvie antes do registro.";
+  }
+  if (docs.some((d) => !d.urlAssinado)) {
+    return "Aguardando o funcionário assinar todos os documentos do período.";
+  }
+  return null;
+}
 
 /** Períodos de gozo da solicitação em ordem cronológica (dia civil). */
 function periodosOrdenadosFerias(
@@ -335,8 +372,12 @@ export class AuditoriaService {
             d.setMonth(d.getMonth() - 1);
             return dataCivilISO(d);
           })();
-    const inicio = dataInicio <= dataFim ? dataInicio : dataFim;
-    const fim = dataInicio <= dataFim ? dataFim : dataInicio;
+    /* Indicadores só do período de produção: nada antes do Start vigente (dados de teste). */
+    const goLive = await getDataInicioProducao(this.prisma);
+    const inicio = pisoStart(dataInicio <= dataFim ? dataInicio : dataFim, goLive);
+    const fimBruto = dataInicio <= dataFim ? dataFim : dataInicio;
+    const fim = fimBruto < inicio ? inicio : fimBruto;
+    const desdeStart = goLive ? intervaloDiaBrasilia(goLive).inicio : null;
 
     const { inicio: inicioHoje, fim: fimHoje } = intervaloDiaBrasilia(hojeIso);
     const { inicio: inicioPeriodo, fim: fimPeriodo } = {
@@ -357,11 +398,19 @@ export class AuditoriaService {
       this.prisma.funcionario.count({ where: { ativo: true, categoria: SEM_ALTA_ADMINISTRACAO } }),
       this.prisma.registroPonto.count({ where: { dataHora: { gte: inicioHoje, lte: fimHoje } } }),
       this.prisma.solicitacao.count({
-        where: { status: "PENDENTE", funcionario: { categoria: SEM_ALTA_ADMINISTRACAO } }
+        where: {
+          status: "PENDENTE",
+          funcionario: { categoria: SEM_ALTA_ADMINISTRACAO },
+          AND: [semPendenciaDeTeste(goLive)]
+        }
       }),
-      this.prisma.periodoPonto.count({ where: { status: "ABERTO" } }),
-      this.prisma.periodoPonto.count({ where: { status: "FECHADO" } }),
-      this.prisma.periodoPonto.count({ where: { status: "APROVADO" } })
+      this.prisma.periodoPonto.count({ where: { status: "ABERTO", ...periodoDesdeStart(goLive) } }),
+      this.prisma.periodoPonto.count({
+        where: { status: "FECHADO", ...periodoDesdeStart(goLive) }
+      }),
+      this.prisma.periodoPonto.count({
+        where: { status: "APROVADO", ...periodoDesdeStart(goLive) }
+      })
     ]);
 
     /* Funcionários trabalhando agora e em intervalo */
@@ -441,9 +490,10 @@ export class AuditoriaService {
       _count: { _all: true }
     });
 
-    /* Distribuição de origem — todo o histórico (para o card Mobile vs Desktop) */
+    /* Distribuição de origem — todo o histórico de produção (desde o Start), card Mobile vs Desktop */
     const origensTotal = await this.prisma.registroPonto.groupBy({
       by: ["origem"],
+      ...(desdeStart ? { where: { dataHora: { gte: desdeStart } } } : {}),
       _count: { _all: true }
     });
 
@@ -458,7 +508,7 @@ export class AuditoriaService {
     const totalTotem = origensHistorico.find((o) => o.origem === "TOTEM")?.total ?? 0;
 
     /* Série: atestados por mês (últimos 12 meses até dataFim) */
-    const atestadosPorMes = await this.calcularAtestadosPorMes(fim);
+    const atestadosPorMes = await this.calcularAtestadosPorMes(fim, goLive);
 
     /* Rankings: isolados — falha não derruba o dashboard */
     type RankingMinutos = {
@@ -513,7 +563,12 @@ export class AuditoriaService {
       afastamentosPorCategoria: [] as { categoria: string; total: number }[]
     };
     try {
-      indicadoresExtras = await this.calcularIndicadoresExtras(inicioPeriodo, fimPeriodo, fim);
+      indicadoresExtras = await this.calcularIndicadoresExtras(
+        inicioPeriodo,
+        fimPeriodo,
+        fim,
+        goLive
+      );
     } catch (err) {
       this.logger.warn(
         `Indicadores extras do dashboard falharam (${inicio}..${fim}): ${
@@ -547,6 +602,8 @@ export class AuditoriaService {
       atrasoMedioPorGerencia: rankings.atrasoMedioPorGerencia,
       atestadosPorMes,
       filtro: { dataInicio: inicio, dataFim: fim },
+      /** Start vigente (AAAA-MM-DD): os indicadores não consideram nada antes dele. */
+      inicioProducao: goLive,
       ultimosLogs,
       origens: toOrigem(origens),
       usoCanal: {
@@ -575,8 +632,10 @@ export class AuditoriaService {
   async getRegistrosPorHora(data?: string) {
     const dia = data && /^\d{4}-\d{2}-\d{2}$/.test(data) ? data : hojeBrasiliaISO();
     const { inicio, fim } = intervaloDiaBrasilia(dia);
+    /* Dia anterior ao Start: período de teste, fora dos indicadores. */
+    const goLive = await getDataInicioProducao(this.prisma);
     const registros = await this.prisma.registroPonto.findMany({
-      where: { dataHora: { gte: inicio, lte: fim } },
+      where: { dataHora: { gte: goLive && dia < goLive ? fim : inicio, lte: fim } },
       select: { dataHora: true },
       orderBy: { dataHora: "asc" }
     });
@@ -614,7 +673,7 @@ export class AuditoriaService {
   }
 
   /** Últimos 12 meses de solicitações ATESTADO (por createdAt, fuso Brasília). */
-  private async calcularAtestadosPorMes(dataFim: string) {
+  private async calcularAtestadosPorMes(dataFim: string, goLive: string | null = null) {
     const [yFim, mFim] = dataFim.split("-").map(Number);
     const meses: { mes: string; label: string; total: number }[] = [];
     for (let i = 11; i >= 0; i--) {
@@ -626,8 +685,13 @@ export class AuditoriaService {
       meses.push({ mes, label: label.replace(".", ""), total: 0 });
     }
 
+    /* Só meses de produção (a partir do mês do Start). */
+    for (let i = meses.length - 1; i >= 0; i--) {
+      if (!mesEmProducao(meses[i].mes, goLive)) meses.splice(i, 1);
+    }
+    if (!meses.length) return meses;
     const primeiro = meses[0].mes;
-    const inicioSerie = intervaloDiaBrasilia(`${primeiro}-01`).inicio;
+    const inicioSerie = intervaloDiaBrasilia(pisoStart(`${primeiro}-01`, goLive)).inicio;
     const fimSerie = intervaloDiaBrasilia(dataFim).fim;
 
     const solicitacoes = await this.prisma.solicitacao.findMany({
@@ -653,7 +717,7 @@ export class AuditoriaService {
 
   /** Últimos 12 meses de Afastamento tipo FERIAS (por dataInicio, fuso Brasília) —
    *  sazonalidade de quando as férias são de fato usufruídas (não quando foram pedidas). */
-  private async calcularFeriasPorMes(dataFim: string) {
+  private async calcularFeriasPorMes(dataFim: string, goLive: string | null = null) {
     const [yFim, mFim] = dataFim.split("-").map(Number);
     const meses: { mes: string; label: string; total: number }[] = [];
     for (let i = 11; i >= 0; i--) {
@@ -665,8 +729,13 @@ export class AuditoriaService {
       meses.push({ mes, label: label.replace(".", ""), total: 0 });
     }
 
+    /* Só meses de produção (a partir do mês do Start). */
+    for (let i = meses.length - 1; i >= 0; i--) {
+      if (!mesEmProducao(meses[i].mes, goLive)) meses.splice(i, 1);
+    }
+    if (!meses.length) return meses;
     const primeiro = meses[0].mes;
-    const inicioSerie = intervaloDiaBrasilia(`${primeiro}-01`).inicio;
+    const inicioSerie = intervaloDiaBrasilia(pisoStart(`${primeiro}-01`, goLive)).inicio;
     const fimSerie = intervaloDiaBrasilia(dataFim).fim;
 
     const afastamentos = await this.prisma.afastamento.findMany({
@@ -692,7 +761,12 @@ export class AuditoriaService {
   /** Novos indicadores agregados do dashboard: afastamentos por tipo/categoria,
    *  solicitações por status/tipo, tempo médio de aprovação por etapa, status de
    *  assinatura do quadro de ponto e % de registros ajustados manualmente. */
-  private async calcularIndicadoresExtras(inicioPeriodo: Date, fimPeriodo: Date, dataFim: string) {
+  private async calcularIndicadoresExtras(
+    inicioPeriodo: Date,
+    fimPeriodo: Date,
+    dataFim: string,
+    goLive: string | null = null
+  ) {
     const [
       afastamentosPorTipoRaw,
       afastamentosComCategoria,
@@ -744,7 +818,7 @@ export class AuditoriaService {
       this.prisma.registroPonto.count({
         where: { dataHora: { gte: inicioPeriodo, lte: fimPeriodo }, ajustado: true }
       }),
-      this.calcularFeriasPorMes(dataFim)
+      this.calcularFeriasPorMes(dataFim, goLive)
     ]);
 
     const afastamentosPorTipo = afastamentosPorTipoRaw.map((a) => ({
@@ -1168,8 +1242,11 @@ export class AuditoriaService {
             d.setMonth(d.getMonth() - 1);
             return dataCivilISO(d);
           })();
-    const inicio = iniIso <= fimIso ? iniIso : fimIso;
-    const fim = iniIso <= fimIso ? fimIso : iniIso;
+    const goLive = await getDataInicioProducao(this.prisma);
+    const inicio = pisoStart(iniIso <= fimIso ? iniIso : fimIso, goLive);
+    const fimBruto = iniIso <= fimIso ? fimIso : iniIso;
+    const fim = fimBruto < inicio ? inicio : fimBruto;
+    const desdeStart = goLive ? intervaloDiaBrasilia(goLive).inicio : null;
     const periodo = {
       gte: intervaloDiaBrasilia(inicio).inicio,
       lte: intervaloDiaBrasilia(fim).fim
@@ -1329,7 +1406,10 @@ export class AuditoriaService {
       /* Todo o histórico (como o gráfico): por funcionário, com a quantidade de registros. */
       const grupos = await this.prisma.registroPonto.groupBy({
         by: ["funcionarioId"],
-        where: { origem: chave as never },
+        where: {
+          origem: chave as never,
+          ...(desdeStart ? { dataHora: { gte: desdeStart } } : {})
+        },
         _count: { _all: true },
         _max: { dataHora: true }
       });
@@ -1478,7 +1558,10 @@ export class AuditoriaService {
       );
     };
     if (f.tipo === "sol-pendentes") {
-      return solicitacoes({ status: "PENDENTE" }, "Solicitações pendentes (aguardando o chefe)");
+      return solicitacoes(
+        { status: "PENDENTE", AND: [semPendenciaDeTeste(goLive)] },
+        "Solicitações pendentes (aguardando o chefe)"
+      );
     }
     if (f.tipo === "sol-status") {
       return solicitacoes(
@@ -1497,7 +1580,11 @@ export class AuditoriaService {
       const ultimo = new Date(Number(chave.slice(0, 4)), Number(chave.slice(5, 7)), 0).getDate();
       const fimMes = intervaloDiaBrasilia(`${chave}-${String(ultimo).padStart(2, "0")}`).fim;
       return solicitacoes(
-        { tipo: "ATESTADO", status: { not: "CANCELADA" }, createdAt: { gte: ini, lte: fimMes } },
+        {
+          tipo: "ATESTADO",
+          status: { not: "CANCELADA" },
+          createdAt: { gte: desdeStart && desdeStart > ini ? desdeStart : ini, lte: fimMes }
+        },
         `Atestados de ${chave.slice(5)}/${chave.slice(0, 4)}`
       );
     }
@@ -1568,7 +1655,7 @@ export class AuditoriaService {
     }
     if (f.tipo === "periodos") {
       const rows = await this.prisma.periodoPonto.findMany({
-        where: { status: chave as never, funcionario: semAlta },
+        where: { status: chave as never, funcionario: semAlta, ...periodoDesdeStart(goLive) },
         take: LIMITE,
         select: { funcionarioId: true, mes: true, ano: true }
       });
@@ -2298,12 +2385,16 @@ export class AuditoriaService {
     afastamento?: string;
     page?: number;
     limit?: number;
+    /** Super administrador vê também as pendências do período de teste (antes do Start). */
+    verTeste?: boolean;
   }) {
     const page = filtros.page ?? 1;
     const limit = Math.min(filtros.limit ?? 50, 200);
     const skip = (page - 1) * limit;
 
-    const where: Record<string, unknown> = {};
+    const where: Record<string, unknown> = filtros.verTeste
+      ? {}
+      : { AND: [semPendenciaDeTeste(await getDataInicioProducao(this.prisma))] };
     if (filtros.afastamento) {
       const hoje = new Date();
       const ini = this.startOfDay(hoje);
@@ -2665,7 +2756,11 @@ export class AuditoriaService {
       .filter(Boolean);
     const historicoGestor = statusFiltro === "HISTORICO_GESTOR";
 
-    const where: Record<string, unknown> = { funcionarioId: { in: ids } };
+    const where: Record<string, unknown> = {
+      funcionarioId: { in: ids },
+      /* Pendências do período de teste (antes do Start) ficam guardadas, mas fora da fila. */
+      AND: [semPendenciaDeTeste(await getDataInicioProducao(this.prisma))]
+    };
 
     if (historicoGestor) {
       // Todas as solicitações em que o gestor já decidiu (inclui fluxo finalizado pelo RH)
@@ -3037,7 +3132,8 @@ export class AuditoriaService {
     const skip = (page - 1) * limit;
 
     const where: Record<string, unknown> = {
-      status: { in: ["AGUARDANDO_RH", "AGUARDANDO_DOCUMENTO_FUNCIONARIO"] }
+      status: { in: ["AGUARDANDO_RH", "AGUARDANDO_DOCUMENTO_FUNCIONARIO"] },
+      AND: [semPendenciaDeTeste(await getDataInicioProducao(this.prisma))]
     };
     if (filtros.tipo) where.tipo = filtros.tipo;
     if (filtros.funcionarioId) where.funcionarioId = filtros.funcionarioId;
@@ -3986,6 +4082,112 @@ export class AuditoriaService {
           : undefined
       )
       .catch((e) => this.logger.error(`Falha ao notificar FERIAS_RODADA_ASSINAR: ${e}`));
+    return atualizada;
+  }
+
+  /**
+   * Aceite do RH: confere os documentos de UM período das férias, já todos assinados pelo
+   * funcionário, e os registra com o e-CNPJ do CFO. É a única etapa que aplica o certificado
+   * institucional — antes disso nenhum arquivo com o selo do CFO existe. A cópia assinada é mantida.
+   */
+  async rhRegistrarDocumentosFeriasEcnpj(id: string, ordem: number, keycloakSub: string) {
+    const solicitacao = await this.prisma.solicitacao.findUniqueOrThrow({ where: { id } });
+    await this.assertNaoEhProprioPorSub(
+      solicitacao.funcionarioId,
+      keycloakSub,
+      "Você não pode registrar documentos das suas próprias férias. Outro membro do RH deve fazê-lo."
+    );
+    if (solicitacao.tipo !== "FERIAS" || solicitacao.status !== "APROVADA") {
+      throw new BadRequestException(
+        "Só documentos de férias aprovadas podem ser registrados com e-CNPJ."
+      );
+    }
+    const meta = (solicitacao.metadados ?? {}) as Record<string, unknown>;
+    const rodada = ordem >= 2 ? rodadasDe(meta)[String(ordem)] : undefined;
+    const docs = (
+      ordem === 1
+        ? Array.isArray(meta.documentosFerias)
+          ? meta.documentosFerias
+          : []
+        : (rodada?.documentos ?? [])
+    ) as Array<Record<string, unknown>>;
+    const erro = pendenciaRegistroEcnpj(docs);
+    if (erro) throw new BadRequestException(erro);
+
+    const rh = await this.prisma.user.findFirst({
+      where: { externalId: keycloakSub },
+      select: { id: true, name: true }
+    });
+    const agora = new Date();
+    const quando = (d: Date) =>
+      d.toLocaleString("pt-BR", {
+        timeZone: "America/Sao_Paulo",
+        dateStyle: "short",
+        timeStyle: "short"
+      });
+    const rhNome = rh?.name ?? "RH";
+    const novos: Array<Record<string, unknown>> = [];
+    for (const d of docs) {
+      const ass = (d.assinatura ?? {}) as { nome?: string; em?: string };
+      const urlSelado = await this.documentoService.selarDocumentoFinal({
+        url: String(d.urlAssinado),
+        registro: { porNome: rhNome, em: agora },
+        motivo:
+          `Registro CFO: conferido pelo RH (${rhNome}) em ${quando(agora)} (Brasília), ` +
+          `após assinatura de ${ass.nome ?? "funcionário"}` +
+          (ass.em ? ` em ${quando(new Date(ass.em))}` : "")
+      });
+      novos.push({
+        ...d,
+        urlSelado,
+        registroEcnpj: {
+          porNome: rhNome,
+          porUserId: rh?.id ?? null,
+          em: agora.toISOString(),
+          seloVisivel: true
+        }
+      });
+      void registrarDocumentoEmitido(this.prisma, {
+        tipo: "FERIAS_SELADO",
+        referenciaId: id,
+        url: urlSelado,
+        titulo: `Documento de férias registrado com e-CNPJ${d.rotulo ? ` — ${String(d.rotulo)}` : ""}`,
+        detalhes: {
+          funcionario: mascararNome(ass.nome ?? ""),
+          periodo: ordem,
+          registradoEm: agora.toISOString()
+        }
+      });
+    }
+    const atualizada = await this.prisma.solicitacao.update({
+      where: { id },
+      data: {
+        metadados: (ordem === 1
+          ? { ...meta, documentosFerias: novos }
+          : {
+              ...meta,
+              rodadasFerias: {
+                ...rodadasDe(meta),
+                [String(ordem)]: { ...rodada, documentos: novos }
+              }
+            }) as unknown as Prisma.InputJsonValue
+      }
+    });
+    this.notificacaoService
+      .getFuncionarioDestinatario(atualizada.funcionarioId)
+      .then((dest) =>
+        dest
+          ? this.notificacaoService.dispararEvento(
+              "FERIAS_REGISTRADA_ECNPJ",
+              `Documentos de férias registrados pelo CFO`,
+              `O RH conferiu os documentos assinados do ${ordem}º período das suas férias e os ` +
+                "registrou com o certificado digital (e-CNPJ) do CFO. Nada mais é necessário da sua parte." +
+                "\n\nVeja em Solicitações → aba Férias.",
+              [dest]
+            )
+          : undefined
+      )
+      .catch((e) => this.logger.error(`Falha ao notificar FERIAS_REGISTRADA_ECNPJ: ${e}`));
     return atualizada;
   }
 

@@ -237,7 +237,7 @@ export function SistemaSuperAdminPage() {
     if (!mesRef) return;
     if (
       !window.confirm(
-        `Solicitar Start para ${mesRef}?\n\nDepois das aprovações da GERTI e do RH, o banco de horas recomeça em ${mesRef}-01 (os saldos anteriores deixam de contar) e os meses anteriores ficam restritos a Super Administradores e ao RH. Nada é apagado: férias, solicitações e cadastros permanecem.`
+        `Solicitar Start para ${mesRef}?\n\nDepois das aprovações da GERTI e do RH, o banco de horas recomeça em ${mesRef}-01 (os saldos anteriores deixam de contar) e os meses anteriores ficam restritos a Super Administradores. Nada é apagado: férias, solicitações e cadastros permanecem.`
       )
     ) {
       return;
@@ -547,9 +547,9 @@ export function SistemaSuperAdminPage() {
             </div>
             <div style={{ fontSize: 13, color: "var(--ink-600)" }}>
               {start?.agendado
-                ? "Até essa data nada muda: o sistema segue como hoje. Nela, o banco de horas recomeça e os meses anteriores ficam restritos a Super Admin e RH. Férias, solicitações e cadastros permanecem."
+                ? "Até essa data nada muda: o sistema segue como hoje. Nela, o banco de horas recomeça e os meses anteriores ficam restritos a Super Admin. Férias, solicitações e cadastros permanecem."
                 : start?.dataInicioProducao
-                  ? `Go-live desde ${dataBr(start.dataInicioProducao)}. O banco de horas recomeça nessa data; meses anteriores ficam restritos a Super Admin e RH. Férias, solicitações e cadastros permanecem.`
+                  ? `Go-live desde ${dataBr(start.dataInicioProducao)}. O banco de horas recomeça nessa data; meses anteriores ficam restritos a Super Admin. Férias, solicitações e cadastros permanecem.`
                   : "Ainda não houve Start. Banco de horas e histórico seguem a partir do primeiro login de cada usuário."}
             </div>
           </div>
@@ -613,7 +613,7 @@ export function SistemaSuperAdminPage() {
                 Define o mês de go-live (um mês futuro agenda o Start para o dia 1º dele). Depois da
                 aprovação do chefe da GERTI e de outra pessoa responsável pelo RH (dupla
                 confirmação), o banco de horas recomeça no 1º dia do mês e os meses anteriores ficam
-                restritos a Super Admin e RH. <strong>Nada é apagado:</strong> férias, solicitações,
+                restritos a Super Admin. <strong>Nada é apagado:</strong> férias, solicitações,
                 cadastros e configurações permanecem.
               </p>
               {start?.dataInicioProducao && !redefinir ? (
@@ -681,7 +681,7 @@ export function SistemaSuperAdminPage() {
                             .
                           </li>
                           <li>
-                            Meses anteriores ficam restritos a Super Admin e RH (
+                            Meses anteriores ficam restritos a Super Admin (
                             {impacto.batidasAnteriores} batidas
                             {impacto.primeiraBatida
                               ? `, desde ${impacto.primeiraBatida.split("-").reverse().join("/")}`

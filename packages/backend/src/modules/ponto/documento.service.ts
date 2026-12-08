@@ -74,18 +74,45 @@ function formatDateTimeBr(d: Date): string {
 export class DocumentoService {
   constructor(@Optional() private readonly seloIcp?: SeloIcpService) {}
 
-  /** Aplica o selo ICP-Brasil (e-CNPJ A1) ao PDF assinado, quando houver certificado. */
-  private async selarSeConfigurado(bytes: Uint8Array): Promise<Uint8Array> {
-    if (!this.seloIcp) return bytes;
-    const r = await this.seloIcp.selarPdf(Buffer.from(bytes), {
-      razaoSocial: "Conselho Federal de Odontologia"
-    });
-    if (!r.selado) {
-      this.logger.warn(
-        `Documento gravado SEM selo ICP-Brasil: ${r.motivo ?? "motivo não informado"}`
+  /**
+   * Registro final com e-CNPJ (só no aceite do RH, depois de todas as assinaturas): sela a cópia
+   * assinada e grava um arquivo novo `…-selado-<ts>.pdf` ao lado dela (a cópia assinada é mantida).
+   * Falha se o certificado não estiver configurado — nunca grava um "selado" sem selo.
+   */
+  async selarDocumentoFinal(params: {
+    url: string;
+    motivo: string;
+    registro: { porNome: string; em: Date };
+  }): Promise<string> {
+    if (!this.seloIcp) {
+      throw new BadRequestException("Certificado e-CNPJ não configurado no servidor.");
+    }
+    const m = /^\/uploads\/documentos\/folhas-ferias\/([^/]+)-assinado-\d+\.pdf$/.exec(params.url);
+    if (!m) {
+      throw new BadRequestException(
+        "Só a cópia assinada do documento de férias pode ser registrada."
       );
     }
-    return r.selado ? r.pdf : bytes;
+    const origem = this.resolveDocumentoPath(params.url);
+    if (!existsSync(origem)) {
+      throw new BadRequestException("Arquivo assinado não encontrado para o registro com e-CNPJ.");
+    }
+    const pdfDoc = await PDFDocument.load(await readFile(origem), { ignoreEncryption: true });
+    await this.aplicarSeloCfo(pdfDoc, params.registro);
+    const r = await this.seloIcp.selarPdf(Buffer.from(await pdfDoc.save()), {
+      razaoSocial: "Conselho Federal de Odontologia",
+      motivo: params.motivo
+    });
+    if (!r.selado) {
+      throw new BadRequestException(
+        `Não foi possível registrar com e-CNPJ: ${r.motivo ?? "certificado indisponível"}.`
+      );
+    }
+    const filename = `${m[1]}-selado-${Date.now()}.pdf`;
+    await writeFile(join(this.baseDir, "folhas-ferias", filename), r.pdf);
+    const relUrl = `${this.urlPrefix}/folhas-ferias/${filename}`;
+    this.logger.log(`Documento de férias registrado com e-CNPJ → ${relUrl}`);
+    return relUrl;
   }
 
   private readonly logger = new Logger(DocumentoService.name);
@@ -346,8 +373,8 @@ export class DocumentoService {
 
     const pdfFilename = `${solicitacaoId}.pdf`;
     const pdfPath = join(dirPath, pdfFilename);
-    const pdfBytes = await this.selarSeConfigurado(await pdfDoc.save());
-    await writeFile(pdfPath, pdfBytes);
+    /* Atestado nunca recebe o e-CNPJ: valem só as assinaturas internas (funcionário, chefe, RH). */
+    await writeFile(pdfPath, await pdfDoc.save());
 
     // Remove arquivo anterior se o path mudou (ex.: .jpg → .pdf ou id temporário)
     if (filePath !== pdfPath) {
@@ -386,7 +413,8 @@ export class DocumentoService {
       await mkdir(dirPath, { recursive: true });
     }
     const filename = `${params.solicitacaoId}-${params.ordem}-assinado-${Date.now()}.pdf`;
-    await writeFile(join(dirPath, filename), await this.selarSeConfigurado(await pdfDoc.save()));
+    /* Sem e-CNPJ aqui: o registro institucional só acontece no aceite do RH (selarDocumentoFinal). */
+    await writeFile(join(dirPath, filename), await pdfDoc.save());
     const relUrl = `${this.urlPrefix}/folhas-ferias/${filename}`;
     this.logger.log(`Documento de férias assinado → ${relUrl}`);
     return relUrl;
@@ -448,10 +476,11 @@ export class DocumentoService {
     const marginTop = 14;
     const boxH = 62;
 
-    const seloBytes = loadAssetBytes("selo-assinado-digital.png");
-    const selo = seloBytes ? await pdfDoc.embedPng(seloBytes) : null;
-    const seloW = 118;
-    const seloH = selo ? (selo.height / selo.width) * seloW : 0;
+    /* Logo oficial do CFO no lugar de ícone (documento oficial não leva ícone). */
+    const logoBytes = loadAssetBytes("logo.png");
+    const logo = logoBytes ? await pdfDoc.embedPng(logoBytes) : null;
+    const logoW = 78;
+    const logoH = logo ? (logo.height / logo.width) * logoW : 0;
 
     const hash = codigoCienciaGestorExibido(
       assinatura.gestorNome,
@@ -492,29 +521,87 @@ export class DocumentoService {
       const boxBottom = posicao === "RODAPE" ? 24 : pageH - marginTop - boxH;
 
       let textStartY = boxBottom + boxH - 12;
-      if (selo) {
-        page.drawImage(selo, {
+      if (logo) {
+        page.drawImage(logo, {
           x: marginLeft,
-          y: boxBottom + boxH - seloH - 2,
-          width: seloW,
-          height: seloH
+          y: boxBottom + boxH - logoH,
+          width: logoW,
+          height: logoH
         });
-        textStartY = boxBottom + boxH - seloH - 10;
-      } else {
-        page.drawText("Assinado digitalmente", {
-          x: marginLeft,
-          y: boxBottom + boxH - 12,
-          size: 8,
-          font: fontBold,
-          color: burgundy
-        });
-        textStartY = boxBottom + boxH - 24;
+        textStartY = boxBottom + boxH - logoH - 9;
       }
+      page.drawText("Assinado digitalmente · Ponto Eletrônico CFO", {
+        x: marginLeft,
+        y: textStartY,
+        size: 6.5,
+        font: fontBold,
+        color: burgundy
+      });
+      textStartY -= 9;
 
       let y = textStartY;
       for (const linha of linhas) {
         page.drawText(linha.text.slice(0, 72), {
           x: marginLeft,
+          y,
+          size: linha.size,
+          font: linha.bold ? fontBold : font,
+          color: linha.color
+        });
+        y -= linha.size + 2.5;
+      }
+    }
+  }
+
+  /**
+   * Selo visível do registro com e-CNPJ: "Assinado digitalmente pelo CFO", no canto inferior
+   * direito de todas as páginas (o do funcionário fica à esquerda), com quem conferiu no RH,
+   * data/hora de Brasília e a validade do certificado. A assinatura PAdES vem em seguida.
+   */
+  private async aplicarSeloCfo(
+    pdfDoc: PDFDocument,
+    registro: { porNome: string; em: Date }
+  ): Promise<void> {
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+    const burgundy = rgb(0.42, 0.09, 0.16);
+    const ink = rgb(0.2, 0.2, 0.22);
+    const muted = rgb(0.4, 0.4, 0.45);
+    const logoBytes = loadAssetBytes("logo.png");
+    const logo = logoBytes ? await pdfDoc.embedPng(logoBytes) : null;
+    const logoW = 78;
+    const logoH = logo ? (logo.height / logo.width) * logoW : 0;
+    const st = this.seloIcp?.status();
+    const cnpj = (st?.titular ?? "").replace(/\D/g, "").slice(-14);
+    const cnpjFmt =
+      cnpj.length === 14
+        ? cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")
+        : "61.919.643/0001-28";
+    const validade = st?.validadeAte
+      ? new Date(st.validadeAte).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })
+      : null;
+    const linhas: { text: string; size: number; bold?: boolean; color: ReturnType<typeof rgb> }[] =
+      [
+        { text: "Assinado digitalmente pelo CFO", size: 6.5, bold: true, color: burgundy },
+        { text: `e-CNPJ ICP-Brasil · CNPJ ${cnpjFmt}`, size: 6, color: ink },
+        { text: `Conferido por: ${registro.porNome} (RH)`, size: 6, bold: true, color: ink },
+        { text: `Em ${formatDateTimeBr(registro.em)} (Brasília)`, size: 5.5, color: muted },
+        ...(validade ? [{ text: `Certificado válido até ${validade}`, size: 5, color: muted }] : [])
+      ];
+    const largura = 190;
+    const boxH = 62;
+    for (const page of pdfDoc.getPages()) {
+      const { width: pageW } = page.getSize();
+      const x = pageW - 18 - largura;
+      const boxBottom = 24;
+      let y = boxBottom + boxH - 12;
+      if (logo) {
+        page.drawImage(logo, { x, y: boxBottom + boxH - logoH, width: logoW, height: logoH });
+        y = boxBottom + boxH - logoH - 9;
+      }
+      for (const linha of linhas) {
+        page.drawText(linha.text.slice(0, 60), {
+          x,
           y,
           size: linha.size,
           font: linha.bold ? fontBold : font,

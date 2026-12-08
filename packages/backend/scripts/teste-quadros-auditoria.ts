@@ -40,6 +40,7 @@ const sols = [
 ];
 const consultas: Record<string, unknown>[] = [];
 const prisma = {
+  configuracaoSistema: { findUnique: async () => null },
   solicitacao: {
     findMany: async (a: { where?: { id?: { in: string[] } }; orderBy?: unknown }) => {
       consultas.push({ orderBy: a.orderBy });

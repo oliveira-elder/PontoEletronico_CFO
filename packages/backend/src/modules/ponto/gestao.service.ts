@@ -53,13 +53,18 @@ import {
   removerVigenciaLotacao,
   sincronizarFuncionarioComLotacao
 } from "../../utils/lotacao-historico";
+import { montarLinhasRelatorio } from "../../utils/relatorio-funcionarios";
 import {
   CATEGORIAS_REQUERIMENTO_CADASTRO,
+  requerimentoSoContatos,
   TIPOS_REQUERIMENTO_CADASTRO,
+  erroContatosEmergencia,
   syncCapacitacoes,
+  syncContatosEmergencia,
   syncDependentes,
   syncFormacoesAcademicas,
   type CapacitacaoInput,
+  type ContatoEmergenciaInput,
   type DependenteInput,
   type FormacaoAcademicaInput
 } from "../../utils/cadastro-listas";
@@ -576,6 +581,7 @@ export class GestaoService {
       substituicoesComoTitular: this.substituicaoInclude,
       substituicoesComoSubstituto: this.substituicaoInclude,
       dependentes: { orderBy: { createdAt: "asc" } },
+      contatosEmergencia: { orderBy: { createdAt: "asc" } },
       formacoesAcademicas: { orderBy: { createdAt: "asc" } },
       capacitacoes: { orderBy: { createdAt: "asc" } }
     } satisfies Prisma.FuncionarioInclude;
@@ -654,6 +660,18 @@ export class GestaoService {
     categoria: { in: [...CATEGORIAS_REQUERIMENTO_CADASTRO] as CategoriaFuncional[] }
   } satisfies Prisma.FuncionarioWhereInput;
 
+  /** Contatos de emergência: todos os ativos, exceto a Alta Administração. */
+  private readonly alvosRequerimentoContatos = {
+    ativo: true,
+    categoria: { not: "ALTA_ADMINISTRACAO" }
+  } satisfies Prisma.FuncionarioWhereInput;
+
+  private alvosRequerimento(tipo: TipoRequerimentoCadastro) {
+    return requerimentoSoContatos(tipo)
+      ? this.alvosRequerimentoContatos
+      : this.alvosRequerimentoCadastro;
+  }
+
   async criarRequerimentoCadastro(funcionarioId: string, tipoStr: string) {
     const tipo = this.validarTipoRequerimento(tipoStr);
     const func = await this.prisma.funcionario.findUnique({
@@ -661,7 +679,13 @@ export class GestaoService {
       select: { categoria: true }
     });
     if (!func) throw new NotFoundException("Funcionário não encontrado");
-    if (!(CATEGORIAS_REQUERIMENTO_CADASTRO as readonly string[]).includes(func.categoria)) {
+    if (requerimentoSoContatos(tipo)) {
+      if (func.categoria === "ALTA_ADMINISTRACAO") {
+        throw new BadRequestException(
+          "Contatos de emergência não se aplicam à Alta Administração."
+        );
+      }
+    } else if (!(CATEGORIAS_REQUERIMENTO_CADASTRO as readonly string[]).includes(func.categoria)) {
       throw new BadRequestException(
         "Este requerimento se aplica somente a Efetivos e Comissionados."
       );
@@ -675,16 +699,16 @@ export class GestaoService {
   }
 
   async contarAlvosRequerimentoCadastro(tipoStr: string) {
-    this.validarTipoRequerimento(tipoStr);
+    const tipo = this.validarTipoRequerimento(tipoStr);
     return {
-      total: await this.prisma.funcionario.count({ where: this.alvosRequerimentoCadastro })
+      total: await this.prisma.funcionario.count({ where: this.alvosRequerimento(tipo) })
     };
   }
 
   async criarRequerimentoCadastroTodos(tipoStr: string) {
     const tipo = this.validarTipoRequerimento(tipoStr);
     const alvos = await this.prisma.funcionario.findMany({
-      where: this.alvosRequerimentoCadastro,
+      where: this.alvosRequerimento(tipo),
       select: { id: true }
     });
     const agora = new Date();
@@ -716,12 +740,15 @@ export class GestaoService {
       modoHomeOffice?: boolean;
       modoHibridoLocal?: boolean;
       dependentes?: DependenteInput[];
+      contatosEmergencia?: ContatoEmergenciaInput[];
       formacoesAcademicas?: FormacaoAcademicaInput[];
       capacitacoes?: CapacitacaoInput[];
     } & CamposSimplesFuncionario
   ) {
     const erroCpf = mensagemCpfObrigatorio(data.cpf);
     if (erroCpf) throw new BadRequestException(erroCpf);
+    const erroContatos = erroContatosEmergencia(data.contatosEmergencia ?? []);
+    if (erroContatos) throw new BadRequestException(erroContatos);
     /* Quem não tem matrícula só pode ser Alta Administração, e essa categoria só nasce pela solicitação
        autorizada pelo Super Admin (Start / Super Admin → Alta Administração): nunca pelo cadastro comum. */
     if ((data.categoria as string) === "ALTA_ADMINISTRACAO") {
@@ -813,6 +840,7 @@ export class GestaoService {
         await sincronizarFuncionarioComCessao(tx, funcionario.id);
       }
       await syncDependentes(tx, funcionario.id, data.dependentes);
+      await syncContatosEmergencia(tx, funcionario.id, data.contatosEmergencia);
       await syncFormacoesAcademicas(tx, funcionario.id, data.formacoesAcademicas);
       await syncCapacitacoes(tx, funcionario.id, data.capacitacoes);
       return funcionario;
@@ -847,6 +875,7 @@ export class GestaoService {
         substitutoDataFim: string | null;
         isManager: boolean;
         dependentes: DependenteInput[];
+        contatosEmergencia: ContatoEmergenciaInput[];
         formacoesAcademicas: FormacaoAcademicaInput[];
         capacitacoes: CapacitacaoInput[];
       } & CamposSimplesFuncionario
@@ -892,9 +921,14 @@ export class GestaoService {
       isManager,
       dataDesligamento,
       dependentes,
+      contatosEmergencia,
       formacoesAcademicas,
       capacitacoes
     } = data;
+    if (contatosEmergencia !== undefined) {
+      const erroContatos = erroContatosEmergencia(contatosEmergencia);
+      if (erroContatos) throw new BadRequestException(erroContatos);
+    }
 
     const emailTrim = email?.trim() ?? "";
     const emailEhMascaraSso =
@@ -1226,6 +1260,10 @@ export class GestaoService {
         }
 
         await syncDependentes(tx, id, dependentes);
+        /* Alta Administração não tem contatos de emergência no cadastro. */
+        if (categoriaFinal !== "ALTA_ADMINISTRACAO") {
+          await syncContatosEmergencia(tx, id, contatosEmergencia);
+        }
         await syncFormacoesAcademicas(tx, id, formacoesAcademicas);
         await syncCapacitacoes(tx, id, capacitacoes);
       });
@@ -1780,6 +1818,66 @@ export class GestaoService {
             })
       }
     });
+  }
+
+  /** Dashboard → Relatórios (PDF/Excel): todos os funcionários, com os dados do cadastro prontos para exibir. */
+  async getRelatorioFuncionarios() {
+    const funcionarios = await this.prisma.funcionario.findMany({
+      select: {
+        id: true,
+        matricula: true,
+        cpf: true,
+        cargo: true,
+        nivelCargo: true,
+        categoria: true,
+        subcategoria: true,
+        ativo: true,
+        section: true,
+        subsecao: true,
+        isManager: true,
+        isFiscal: true,
+        atividade: true,
+        modoHomeOffice: true,
+        modoHibridoLocal: true,
+        jornadaHorasDia: true,
+        emailPessoal: true,
+        telefone: true,
+        dataNascimento: true,
+        dataAdmissao: true,
+        dataDesligamento: true,
+        user: { select: { id: true, name: true, email: true, emailReal: true } },
+        gerencia: { select: { id: true, nome: true, responsavelUserId: true } },
+        jornadaPeriodo: { select: { nome: true, jornadaDiariaMin: true } },
+        enderecoResidencial: {
+          select: {
+            cep: true,
+            logradouro: true,
+            numero: true,
+            complemento: true,
+            bairro: true,
+            cidade: true,
+            uf: true
+          }
+        },
+        supervisorEstagio: { select: { ativo: true, user: { select: { name: true } } } },
+        assessorHistorico: { select: { nivel: true, vigenciaDesde: true, vigenciaAte: true } },
+        contatosEmergencia: {
+          select: { nome: true, parentesco: true, telefone: true },
+          orderBy: { createdAt: "asc" }
+        },
+        dependentes: { select: { id: true } }
+      },
+      orderBy: { user: { name: "asc" } }
+    });
+    const responsaveis = [
+      ...new Set(funcionarios.map((f) => f.gerencia?.responsavelUserId).filter(Boolean))
+    ] as string[];
+    const externos = await this.prisma.user.findMany({
+      where: { id: { in: responsaveis } },
+      select: { id: true, name: true }
+    });
+    const linhas = montarLinhasRelatorio(funcionarios, hojeBrasiliaISO(), externos);
+    return { geradoEm: new Date().toISOString(), linhas };
   }
 
   /* ─── Dashboard executivo (Fase 3) ─── */

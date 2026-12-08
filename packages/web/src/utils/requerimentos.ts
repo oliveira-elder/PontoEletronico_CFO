@@ -1,16 +1,21 @@
 /** Requerimentos que o RH pede ao próprio funcionário preencher. */
-export type TipoRequerimentoCadastro = "DEPENDENTES" | "FORMACAO_ACADEMICA" | "CAPACITACOES";
+export type TipoRequerimentoCadastro =
+  | "DEPENDENTES"
+  | "FORMACAO_ACADEMICA"
+  | "CAPACITACOES"
+  | "CONTATOS_EMERGENCIA";
 export type TipoRequerimento = "ENDERECO" | TipoRequerimentoCadastro;
 
 export const TIPOS_REQUERIMENTO_CADASTRO: TipoRequerimentoCadastro[] = [
   "DEPENDENTES",
   "FORMACAO_ACADEMICA",
-  "CAPACITACOES"
+  "CAPACITACOES",
+  "CONTATOS_EMERGENCIA"
 ];
 
 /**
  * Textos de cada requerimento — usados na confirmação do RH, no card do funcionário e
- * no Dashboard. `originais` é o documento que deve ser apresentado no RH.
+ * no Dashboard. `originais` é o documento que deve ser apresentado no RH (vazio = nenhum).
  */
 export const REQUERIMENTO_INFO: Record<
   TipoRequerimento,
@@ -49,8 +54,18 @@ export const REQUERIMENTO_INFO: Record<
     icone: "📚",
     originais: "os certificados dos cursos",
     publico: "Efetivos e Comissionados ativos"
+  },
+  CONTATOS_EMERGENCIA: {
+    rotulo: "Contatos de emergência",
+    tituloFuncionario: "Informar Contatos de Emergência",
+    icone: "☎️",
+    originais: "",
+    publico: "funcionários ativos, exceto a Alta Administração"
   }
 };
+
+/** O requerimento exige apresentar documento original no RH? */
+export const exigeOriginais = (tipo: TipoRequerimento) => !!REQUERIMENTO_INFO[tipo].originais;
 
 /** Frase do aviso: "Apresente <documento> original no setor de Recursos Humanos." */
 export function textoAvisoOriginais(tipo: TipoRequerimento): string {

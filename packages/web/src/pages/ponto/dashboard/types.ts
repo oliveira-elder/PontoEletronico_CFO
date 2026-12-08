@@ -130,6 +130,8 @@ export interface AuditoriaDashboardData {
   }[];
   atestadosPorMes?: { mes: string; label: string; total: number }[];
   filtro?: { dataInicio: string; dataFim: string };
+  /** Start vigente (AAAA-MM-DD): indicadores só a partir dele; null = ainda em teste. */
+  inicioProducao?: string | null;
   origens: { origem: string; total: number }[];
   usoCanal: {
     totalRegistros: number;

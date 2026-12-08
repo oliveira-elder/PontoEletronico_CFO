@@ -310,7 +310,9 @@ export class SeloIcpService {
         reason: ctx.motivo ?? "Selo institucional — integridade e origem do documento",
         contactInfo: "ponto@cfo.org.br",
         name: ctx.razaoSocial,
-        location: ctx.local ?? "Brasília/DF"
+        location: ctx.local ?? "Brasília/DF",
+        /* A assinatura CAdES leva a cadeia ICP-Brasil inteira (~15 KB): o padrão de 8 KB não cabe. */
+        signatureLength: 32768
       });
       const comPlaceholder = Buffer.from(await pdfDoc.save({ useObjectStreams: false }));
       const signer = new d.signer!.P12Signer(readFileSync(this.caminho), {

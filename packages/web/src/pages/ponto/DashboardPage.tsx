@@ -23,7 +23,11 @@ import {
   useComprovantes,
   type ComprovanteItem
 } from "../../hooks/useComprovantes";
-import { REQUERIMENTO_INFO, type TipoRequerimento } from "../../utils/requerimentos";
+import {
+  exigeOriginais,
+  REQUERIMENTO_INFO,
+  type TipoRequerimento
+} from "../../utils/requerimentos";
 import { useAuth } from "../../auth/AuthContext";
 import { api, isRequestAborted } from "../../hooks/useApi";
 import {
@@ -738,7 +742,8 @@ function RequisicoesRhSection({ token }: { token: string }) {
                     {REQUERIMENTO_INFO[tipo].tituloFuncionario}
                   </p>
                   <p style={{ fontSize: 11, color: "var(--ink-500)", margin: "2px 0 0" }}>
-                    Solicitado pelo RH · Apresente os originais no RH
+                    Solicitado pelo RH
+                    {exigeOriginais(tipo) ? " · Apresente os originais no RH" : ""}
                   </p>
                 </div>
                 <span

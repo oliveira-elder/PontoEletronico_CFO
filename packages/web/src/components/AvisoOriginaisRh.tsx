@@ -1,8 +1,9 @@
 import React from "react";
-import { textoAvisoOriginais, type TipoRequerimento } from "../utils/requerimentos";
+import { exigeOriginais, textoAvisoOriginais, type TipoRequerimento } from "../utils/requerimentos";
 
 /** Destaque: os documentos originais do requerimento devem ser apresentados no RH. */
 export function AvisoOriginaisRh({ tipo }: { tipo: TipoRequerimento }) {
+  if (!exigeOriginais(tipo)) return null;
   return (
     <p
       role="note"

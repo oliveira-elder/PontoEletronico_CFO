@@ -3,7 +3,12 @@ import { api } from "../hooks/useApi";
 import { useAuth } from "../auth/AuthContext";
 import { PlusIcon, TrashIcon } from "./icons";
 import { AvisoOriginaisRh } from "./AvisoOriginaisRh";
-import { formatCpf, isValidCpf, GRAU_ESCOLARIDADE_OPCOES } from "../pages/ponto/gestaoShared";
+import {
+  formatCpf,
+  formatTelefoneEmergencia,
+  isValidCpf,
+  GRAU_ESCOLARIDADE_OPCOES
+} from "../pages/ponto/gestaoShared";
 import { REQUERIMENTO_INFO, type TipoRequerimentoCadastro } from "../utils/requerimentos";
 
 type Item = Record<string, string>;
@@ -17,7 +22,7 @@ export interface RequerimentoCadastroPendente {
 type Campo = {
   chave: string;
   rotulo: string;
-  tipo: "text" | "date" | "cpf" | "grau";
+  tipo: "text" | "date" | "cpf" | "grau" | "telefone";
   obrigatorio?: boolean;
   placeholder?: string;
   largura: string;
@@ -40,13 +45,43 @@ const CAMPOS: Record<TipoRequerimentoCadastro, Campo[]> = {
     { chave: "nome", rotulo: "Curso/Capacitação", tipo: "text", obrigatorio: true, largura: "2fr" },
     { chave: "instituicao", rotulo: "Instituição", tipo: "text", largura: "1.3fr" },
     { chave: "conclusao", rotulo: "Conclusão", tipo: "date", largura: "1fr" }
+  ],
+  CONTATOS_EMERGENCIA: [
+    {
+      chave: "nome",
+      rotulo: "Nome",
+      tipo: "text",
+      obrigatorio: true,
+      placeholder: "Ex.: Diogo",
+      largura: "2fr"
+    },
+    {
+      chave: "parentesco",
+      rotulo: "Parentesco",
+      tipo: "text",
+      obrigatorio: true,
+      placeholder: "Ex.: Esposo",
+      largura: "1fr"
+    },
+    {
+      chave: "telefone",
+      rotulo: "Telefone",
+      tipo: "telefone",
+      obrigatorio: true,
+      placeholder: "61 9 8112-9319",
+      largura: "1.2fr"
+    }
   ]
 };
+
+/** Contato de emergência é obrigatório: sem a opção "não possuo". */
+const exigeRegistro = (tipo: TipoRequerimentoCadastro) => tipo === "CONTATOS_EMERGENCIA";
 
 const TEXTO_SEM_REGISTROS: Record<TipoRequerimentoCadastro, string> = {
   DEPENDENTES: "Não possuo dependentes",
   FORMACAO_ACADEMICA: "Não possuo formação acadêmica a informar",
-  CAPACITACOES: "Não possuo cursos/capacitações a informar"
+  CAPACITACOES: "Não possuo cursos/capacitações a informar",
+  CONTATOS_EMERGENCIA: ""
 };
 
 const itemVazio = (tipo: TipoRequerimentoCadastro): Item =>
@@ -54,7 +89,7 @@ const itemVazio = (tipo: TipoRequerimentoCadastro): Item =>
 
 /**
  * Card que o funcionário preenche quando o RH solicita dependentes, formação acadêmica
- * ou cursos/capacitações. Vem pré-carregado com os dados atuais; a resposta substitui a lista.
+ * cursos/capacitações ou contatos de emergência. Vem pré-carregado com os dados atuais; a resposta substitui a lista.
  */
 export function RequerimentoCadastroCard({
   requerimento,
@@ -71,12 +106,24 @@ export function RequerimentoCadastroCard({
   const info = REQUERIMENTO_INFO[tipo];
 
   const [itens, setItens] = useState<Item[]>(() =>
-    requerimento.itens.map((i) => ({
-      ...itemVazio(tipo),
-      ...Object.fromEntries(
-        Object.entries(i).map(([k, v]) => [k, k === "cpf" && v ? formatCpf(v) : (v ?? "")])
-      )
-    }))
+    /* Contatos sem nenhum registro: já abre uma linha para preencher. */
+    exigeRegistro(tipo) && !requerimento.itens.length
+      ? [itemVazio(tipo)]
+      : requerimento.itens.map((i) => ({
+          ...itemVazio(tipo),
+          ...Object.fromEntries(
+            Object.entries(i).map(([k, v]) => [
+              k,
+              !v
+                ? ""
+                : k === "cpf"
+                  ? formatCpf(v)
+                  : tipo === "CONTATOS_EMERGENCIA" && k === "telefone"
+                    ? formatTelefoneEmergencia(v)
+                    : v
+            ])
+          )
+        }))
   );
   const [semRegistros, setSemRegistros] = useState(false);
   const [enviando, setEnviando] = useState(false);
@@ -86,6 +133,7 @@ export function RequerimentoCadastroCard({
     setItens((l) => l.map((it, i) => (i === idx ? { ...it, [chave]: valor } : it)));
 
   function validar(): string {
+    if (!itens.length && exigeRegistro(tipo)) return "Adicione ao menos um contato.";
     if (!itens.length && !semRegistros) {
       return `Adicione ao menos um registro ou marque "${TEXTO_SEM_REGISTROS[tipo]}".`;
     }
@@ -94,6 +142,13 @@ export function RequerimentoCadastroCard({
     }
     if (itens.some((it) => it.cpf?.trim() && !isValidCpf(it.cpf))) {
       return "Há CPF de dependente inválido.";
+    }
+    if (campos.some((c) => c.tipo === "telefone")) {
+      const ruim = itens.some((it) => {
+        const d = (it.telefone ?? "").replace(/\D/g, "");
+        return d.length < 10 || d.length > 11;
+      });
+      if (ruim) return "Informe o telefone com DDD (ex.: 61 9 8112-9319).";
     }
     return "";
   }
@@ -167,12 +222,20 @@ export function RequerimentoCadastroCard({
     }
     return (
       <input
-        type={c.tipo === "date" ? "date" : "text"}
+        type={c.tipo === "date" ? "date" : c.tipo === "telefone" ? "tel" : "text"}
         value={valor}
         placeholder={c.placeholder}
-        inputMode={c.tipo === "cpf" ? "numeric" : undefined}
+        inputMode={c.tipo === "cpf" || c.tipo === "telefone" ? "numeric" : undefined}
         onChange={(e) =>
-          alterar(idx, c.chave, c.tipo === "cpf" ? formatCpf(e.target.value) : e.target.value)
+          alterar(
+            idx,
+            c.chave,
+            c.tipo === "cpf"
+              ? formatCpf(e.target.value)
+              : c.tipo === "telefone"
+                ? formatTelefoneEmergencia(e.target.value)
+                : e.target.value
+          )
         }
         style={{
           ...inputStyle,
@@ -301,7 +364,7 @@ export function RequerimentoCadastroCard({
           <PlusIcon size={13} /> Adicionar
         </button>
 
-        {itens.length === 0 && (
+        {itens.length === 0 && !exigeRegistro(tipo) && (
           <label
             style={{
               display: "flex",

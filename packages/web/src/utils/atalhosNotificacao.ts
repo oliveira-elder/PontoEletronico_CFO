@@ -71,6 +71,11 @@ export const ATALHOS_NOTIFICACAO: Record<string, AtalhoNotificacao> = {
     label: "Solicitações — Férias",
     caminho: "Solicitações → Férias"
   },
+  FERIAS_REGISTRADA_ECNPJ: {
+    path: "/ponto/solicitacoes",
+    label: "Solicitações — Férias",
+    caminho: "Solicitações → Férias"
+  },
   FERIAS_RODADA_PENDENTE_RH: {
     path: "/ponto/aprovacoes?etapa=rh",
     label: "Aprovações — Rodadas de férias",

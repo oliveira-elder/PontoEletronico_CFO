@@ -6,6 +6,7 @@ import { BottomNav } from "./BottomNav";
 import { PageSpinner } from "../PageSpinner";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { AceiteTermosModal } from "../termos/AceiteTermosModal";
+import { VisualizadorDocumentoGlobal } from "../assinatura/VisualizadorDocumentoGlobal";
 
 export function AppLayout() {
   const isMobile = useIsMobile(768);
@@ -48,6 +49,8 @@ export function AppLayout() {
       {isMobile && <BottomNav />}
       {/* Termos de Uso: aceite obrigatório até aceitar (o registro de ponto segue liberado). */}
       <AceiteTermosModal />
+      {/* Documentos assinados: só visualização (o RH baixa o final). */}
+      <VisualizadorDocumentoGlobal />
     </div>
   );
 }

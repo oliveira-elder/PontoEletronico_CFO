@@ -115,10 +115,13 @@ import { montarDiaNeutro } from "../../utils/dias-neutros";
 import {
   TIPOS_REQUERIMENTO_CADASTRO,
   cpfValido,
+  erroContatosEmergencia,
   syncCapacitacoes,
+  syncContatosEmergencia,
   syncDependentes,
   syncFormacoesAcademicas,
   type CapacitacaoInput,
+  type ContatoEmergenciaInput,
   type DependenteInput,
   type FormacaoAcademicaInput
 } from "../../utils/cadastro-listas";
@@ -5764,7 +5767,7 @@ export class PontoService implements OnModuleInit {
     });
     if (!pendentes.length) return [];
     const dataIso = (d: Date | null) => (d ? dataCivilISO(d) : null);
-    const [dependentes, formacoes, capacitacoes] = await Promise.all([
+    const [dependentes, formacoes, capacitacoes, contatos] = await Promise.all([
       this.prisma.dependente.findMany({
         where: { funcionarioId: func.id },
         orderBy: { createdAt: "asc" }
@@ -5774,6 +5777,10 @@ export class PontoService implements OnModuleInit {
         orderBy: { createdAt: "asc" }
       }),
       this.prisma.capacitacao.findMany({
+        where: { funcionarioId: func.id },
+        orderBy: { createdAt: "asc" }
+      }),
+      this.prisma.contatoEmergencia.findMany({
         where: { funcionarioId: func.id },
         orderBy: { createdAt: "asc" }
       })
@@ -5794,6 +5801,11 @@ export class PontoService implements OnModuleInit {
         nome: c.nome,
         instituicao: c.instituicao,
         conclusao: dataIso(c.conclusao)
+      })),
+      CONTATOS_EMERGENCIA: contatos.map((c) => ({
+        nome: c.nome,
+        parentesco: c.parentesco,
+        telefone: c.telefone
       }))
     };
     return pendentes.map((r) => ({ ...r, itens: atuais[r.tipo] }));
@@ -5803,7 +5815,9 @@ export class PontoService implements OnModuleInit {
     keycloakSub: string,
     tipoStr: string,
     body: {
-      itens?: Array<DependenteInput | FormacaoAcademicaInput | CapacitacaoInput>;
+      itens?: Array<
+        DependenteInput | FormacaoAcademicaInput | CapacitacaoInput | ContatoEmergenciaInput
+      >;
       semRegistros?: boolean;
     }
   ) {
@@ -5820,6 +5834,10 @@ export class PontoService implements OnModuleInit {
     }
 
     const itens = Array.isArray(body.itens) ? body.itens : [];
+    /* Contato de emergência é obrigatório: não há a opção "não possuo". */
+    if (tipo === "CONTATOS_EMERGENCIA" && !itens.length) {
+      throw new BadRequestException("Informe ao menos um contato de emergência.");
+    }
     if (!itens.length && !body.semRegistros) {
       throw new BadRequestException(
         "Adicione ao menos um registro ou marque que não possui registros."
@@ -5834,6 +5852,9 @@ export class PontoService implements OnModuleInit {
       if (deps.some((d) => d.cpf?.trim() && !cpfValido(d.cpf))) {
         throw new BadRequestException("Há CPF de dependente inválido.");
       }
+    } else if (tipo === "CONTATOS_EMERGENCIA") {
+      const erro = erroContatosEmergencia(itens as ContatoEmergenciaInput[]);
+      if (erro) throw new BadRequestException(erro);
     } else if (tipo === "FORMACAO_ACADEMICA") {
       if ((itens as FormacaoAcademicaInput[]).some((f) => !f.curso?.trim())) {
         throw new BadRequestException("Informe o curso de todas as formações.");
@@ -5844,6 +5865,8 @@ export class PontoService implements OnModuleInit {
 
     await this.prisma.$transaction(async (tx) => {
       if (tipo === "DEPENDENTES") await syncDependentes(tx, func.id, itens as DependenteInput[]);
+      else if (tipo === "CONTATOS_EMERGENCIA")
+        await syncContatosEmergencia(tx, func.id, itens as ContatoEmergenciaInput[]);
       else if (tipo === "FORMACAO_ACADEMICA")
         await syncFormacoesAcademicas(tx, func.id, itens as FormacaoAcademicaInput[]);
       else await syncCapacitacoes(tx, func.id, itens as CapacitacaoInput[]);

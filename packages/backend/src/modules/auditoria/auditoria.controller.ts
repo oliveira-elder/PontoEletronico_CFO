@@ -11,7 +11,8 @@ import {
   Body,
   UseGuards,
   Request,
-  ForbiddenException
+  ForbiddenException,
+  BadRequestException
 } from "@nestjs/common";
 import { AuthGuard } from "@nestjs/passport";
 import { Roles } from "../auth/roles.decorator";
@@ -30,14 +31,6 @@ interface AuthRequest {
   headers: Record<string, string | string[] | undefined>;
   connection?: { remoteAddress?: string };
   socket?: { remoteAddress?: string };
-}
-
-/** Super Admin e RH consultam (só leitura) os meses anteriores ao go-live; os demais não. */
-function consultaPeriodoDeTeste(user?: { roles?: string[]; isSuperAdmin?: boolean }): boolean {
-  return (
-    !!user?.isSuperAdmin ||
-    (user?.roles ?? []).some((r) => ["RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN"].includes(r))
-  );
 }
 
 function normalizeIp(ip: string | undefined | null): string | null {
@@ -158,7 +151,7 @@ export class AuditoriaController {
         ano: ano ? parseInt(ano) : undefined,
         tipo
       },
-      consultaPeriodoDeTeste(req.user)
+      !!req.user?.isSuperAdmin
     );
   }
 
@@ -180,7 +173,7 @@ export class AuditoriaController {
       id,
       mes ? parseInt(mes) : agora.getMonth() + 1,
       ano ? parseInt(ano) : agora.getFullYear(),
-      consultaPeriodoDeTeste(req.user)
+      !!req.user?.isSuperAdmin
     );
   }
 
@@ -356,7 +349,8 @@ export class AuditoriaController {
       busca,
       ordem,
       page: page ? parseInt(page) : undefined,
-      limit: limit ? parseInt(limit) : undefined
+      limit: limit ? parseInt(limit) : undefined,
+      verTeste: !!req.user?.isSuperAdmin
     });
     return podeVerCid(req.user) ? r : removerCid(r);
   }
@@ -599,6 +593,19 @@ export class AuditoriaController {
       body.observacao ?? "",
       req.user.sub
     );
+  }
+
+  /** Aceite do RH: confere os documentos assinados de um período e os registra com o e-CNPJ do CFO. */
+  @Post("rh/solicitacoes/:id/ferias/periodos/:ordem/registrar-ecnpj")
+  @Roles("RH_AUDITORIA", "ponto-admin", "PONTO_ADMIN")
+  registrarDocumentosFeriasEcnpj(
+    @Param("id") id: string,
+    @Param("ordem") ordem: string,
+    @Request() req: AuthRequest
+  ) {
+    const n = Number(ordem);
+    if (![1, 2, 3].includes(n)) throw new BadRequestException("Período inválido.");
+    return this.auditoriaService.rhRegistrarDocumentosFeriasEcnpj(id, n, req.user.sub);
   }
 
   /** Rodada (2º/3º período): envia/reenvia UM documento sem mexer nos demais. */

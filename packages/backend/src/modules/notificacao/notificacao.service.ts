@@ -215,6 +215,15 @@ export const EVENTOS_NOTIFICACAO = [
     gatilho: "Automático — diariamente, enquanto faltar documento de um período"
   },
   {
+    id: "FERIAS_REGISTRADA_ECNPJ",
+    titulo: "Documentos de Férias Registrados pelo CFO",
+    descricao:
+      "Notifica o funcionário quando o RH confere os documentos de férias já assinados e os " +
+      "registra com o certificado e-CNPJ do CFO (etapa final da formalização).",
+    destinatario: "Funcionário",
+    gatilho: "Automático — ao RH conferir e registrar os documentos do período"
+  },
+  {
     id: "FERIAS_RODADA_ASSINAR",
     titulo: "Assinar Documentos do 2º/3º Período de Férias",
     descricao:
@@ -432,6 +441,7 @@ export const EVENTOS_NOTIFICACAO_CRITICOS = new Set([
   "SELO_ICP_VENCENDO",
   "FERIAS_RODADA_PENDENTE_RH",
   "FERIAS_RODADA_ASSINAR",
+  "FERIAS_REGISTRADA_ECNPJ",
   "EXAME_OCUPACIONAL_A_VENCER",
   "EXAME_OCUPACIONAL_VENCIDO",
   "EXAME_OCUPACIONAL_ENVIADO",
